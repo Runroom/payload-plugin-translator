@@ -1,5 +1,21 @@
 # @runroom/payload-plugin-translator
 
+## 0.2.0
+
+### Minor Changes
+
+- [#43](https://github.com/Runroom/payload-plugin-translator/pull/43)
+  [`48f7d26`](https://github.com/Runroom/payload-plugin-translator/commit/48f7d26f3b4a5ac40db7418dbc1c8abb556c8af6)
+  Thanks [@SpykeRel04D](https://github.com/SpykeRel04D)! - The translation drawer now
+  labels the language you translated from as «Source language» («Idioma de origen»)
+  instead of «Not translated», and no longer ticks it as a target by default, so one click
+  cannot overwrite the original text; it can still be ticked by hand.
+
+  API change: `GET /api/translator/status` reports that locale with the new `LocaleStatus`
+  state `source` (a locale without a translation of its own that other locales were
+  translated from). If you switch exhaustively over `state` in TypeScript, handle the new
+  value.
+
 ## 0.1.1
 
 ### Patch Changes
