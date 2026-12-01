@@ -30,9 +30,11 @@ const isBusy = (
   isPendingState(record.status) &&
   Date.now() - Date.parse(record.updatedAt) < BUSY_WINDOW_MS
 
-const untranslated = (locale: string): LocaleStatus => ({
+// A locale without a record of its own is either untouched or the one other locales were
+// translated from.
+const untranslated = (locale: string, isSource: boolean): LocaleStatus => ({
   locale,
-  state: 'none',
+  state: isSource ? 'source' : 'none',
   sourceLocale: null,
   stale: false,
   changed: 0,
@@ -82,13 +84,15 @@ const localeStatus = ({
   record,
   comparison,
   locked,
+  isSource,
 }: {
   locale: string
   record: LocaleRecord | undefined
   comparison: Comparison | undefined
   locked: boolean
+  isSource: boolean
 }): LocaleStatus => {
-  if (!record) return untranslated(locale)
+  if (!record) return untranslated(locale, isSource)
   const { state, error } = stateOf(record, locked)
   return {
     locale,
@@ -234,6 +238,8 @@ export const buildStatus = async ({
   // A finished record without `sourceLocale` is compared with the default locale.
   const sourceLocaleOf = (record: LocaleRecord): string =>
     record.sourceLocale ?? defaultLocale
+  // Locales some record was translated from, whatever its state.
+  const usedAsSource = new Set(records.map(sourceLocaleOf))
   const access = await accessByLocale({
     req,
     ref,
@@ -258,6 +264,7 @@ export const buildStatus = async ({
         record: records.find(item => item.targetLocale === locale),
         comparison: compared.get(locale),
         locked,
+        isSource: usedAsSource.has(locale),
       }),
     ),
   }

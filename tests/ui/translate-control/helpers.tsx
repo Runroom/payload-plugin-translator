@@ -170,7 +170,7 @@ export const payloadUiMock = async (): Promise<object> => {
 
 export type LocaleFixture = {
   locale: string
-  state: 'none' | 'queued' | 'running' | 'done' | 'failed'
+  state: 'none' | 'source' | 'queued' | 'running' | 'done' | 'failed'
   sourceLocale: string | null
   stale: boolean
   changed: number

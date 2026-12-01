@@ -278,7 +278,8 @@ type StatusResponse = {
 
 type LocaleStatus = {
   locale: string
-  state: 'none' | 'queued' | 'running' | 'done' | 'failed'
+  // `source`: no translation of its own, but other locales were translated from it
+  state: 'none' | 'source' | 'queued' | 'running' | 'done' | 'failed'
   sourceLocale: string | null // locale it was last translated from
   stale: boolean // `changed > 0 || missing > 0`, only measured for `done`
   changed: number // fields changed in the source since the last translation
@@ -303,12 +304,14 @@ same schedule (see [Jobs](#jobs)), so the retry the drawer offers goes through.
 A "Translate" button is added to the document controls of every configured collection
 (`admin.components.edit.beforeDocumentControls`) and global
 (`admin.components.elements.beforeDocumentControls`). It opens a drawer titled "Translate
-from {open locale}" listing the other locales with their state (not translated, up to
-date, out of date, queued, translating, draft ready / published, error), where each was
-translated from and when, the fields changed in its source and the fields empty in the
-target. A notice in the controls bar reports the state of the open locale (translating,
-ready to reload, out of date, failed, unpublished draft). While a translation runs, the
-control polls `/status` every 2 seconds.
+from {open locale}" listing the other locales with their state (not translated, source
+language, up to date, out of date, queued, translating, draft ready / published, error),
+where each was translated from and when, the fields changed in its source and the fields
+empty in the target. Every locale that is not up to date starts ticked, except a source
+language (one other locales were translated from), which can still be ticked by hand. A
+notice in the controls bar reports the state of the open locale (translating, ready to
+reload, out of date, failed, unpublished draft). While a translation runs, the control
+polls `/status` every 2 seconds.
 
 ### Translating from the open locale
 

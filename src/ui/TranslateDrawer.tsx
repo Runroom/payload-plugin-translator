@@ -128,8 +128,13 @@ const DrawerBody = ({
     void refresh()
   }, [refresh])
 
+  // The locale others were translated from is not ticked by default: translating into it
+  // would overwrite the original text. It can still be ticked by hand.
   const chosen =
-    selected ?? status.locales.filter(item => !isUpToDate(item)).map(item => item.locale)
+    selected ??
+    status.locales
+      .filter(item => !isUpToDate(item) && item.state !== 'source')
+      .map(item => item.locale)
   const translate = async (targetLocales: string[]): Promise<void> => {
     if (await send({ targetLocales, options })) setSelected(null)
   }

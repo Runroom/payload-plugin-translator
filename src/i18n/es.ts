@@ -9,6 +9,7 @@ export const es = {
       'Vuelve a traducir desde este idioma también los textos que alguien corrigió a mano o que vinieron de una importación; se perderán esas correcciones.',
     submit: 'Traducir',
     stateNone: 'Sin traducir',
+    stateSource: 'Idioma de origen',
     stateUpToDate: 'Al día',
     stateStale: 'Desactualizada',
     stateQueued: 'En cola',
