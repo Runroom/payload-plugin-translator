@@ -79,6 +79,28 @@ describe('TranslateControl: the drawer', () => {
     )
   })
 
+  it('does not check the source language, but lets it be checked by hand', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          respond(status([row({ locale: 'ca', state: 'source' }), staleEn])),
+        ),
+    )
+    render(<TranslateControl />)
+
+    await openDrawer(/translator:translate/)
+
+    const source = within(drawer()).getByRole('checkbox', { name: 'Català' })
+    expect(checked(source)).toBe(false)
+    expect(checked(within(drawer()).getByRole('checkbox', { name: 'English' }))).toBe(
+      true,
+    )
+    await userEvent.click(source)
+    expect(checked(source)).toBe(true)
+  })
+
   it('describes the state of each language in text', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse('2026-10-05T12:00:00Z') })
     vi.stubGlobal(
