@@ -178,6 +178,24 @@ describe('TranslateControl: the drawer', () => {
     ])
   })
 
+  it('labels the language others were translated from as their source, in a neutral tone', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          respond(status([row({ locale: 'ca', state: 'source' }), staleEn])),
+        ),
+    )
+    render(<TranslateControl />)
+
+    await openDrawer(/translator:translate/)
+
+    const pill = drawer().querySelector('.rr-translator__pill')!
+    expect(pill.textContent).toBe('translator:stateSource')
+    expect(pill.getAttribute('data-tone')).toBe('neutral')
+  })
+
   it('formats the relative time in the admin language', async () => {
     i18n.language = 'en'
     vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse('2026-10-05T12:00:00Z') })

@@ -14,6 +14,7 @@ import { formatRelative } from './relativeTime.js'
 
 type RowState =
   | 'none'
+  | 'source'
   | 'upToDate'
   | 'stale'
   | 'queued'
@@ -24,6 +25,7 @@ type RowState =
 
 const STATES: Record<RowState, { key: TranslatorKey; tone: Tone }> = {
   none: { key: 'translator:stateNone', tone: 'neutral' },
+  source: { key: 'translator:stateSource', tone: 'neutral' },
   upToDate: { key: 'translator:stateUpToDate', tone: 'success' },
   stale: { key: 'translator:stateStale', tone: 'warning' },
   queued: { key: 'translator:stateQueued', tone: 'info' },

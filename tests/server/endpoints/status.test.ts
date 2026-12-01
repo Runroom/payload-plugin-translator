@@ -185,7 +185,7 @@ describe('GET /translator/status', () => {
       locales: [
         {
           locale: 'es',
-          state: 'none',
+          state: 'source',
           sourceLocale: null,
           stale: false,
           changed: 0,
@@ -218,6 +218,52 @@ describe('GET /translator/status', () => {
         },
       ],
     })
+  })
+
+  it('reports the locale others were translated from as their source, and an untouched one as none', async () => {
+    const { req } = request({
+      query: 'collection=events&id=e1',
+      records: [{ ...recent('es', 'done'), sourceLocale: 'ca', fields: {} }],
+    })
+
+    const response = await endpoint(settings(), '/translator/status')(req)
+    const body = (await response.json()) as {
+      locales: { locale: string; state: string }[]
+    }
+
+    expect(body.locales.map(({ locale, state }) => [locale, state])).toEqual([
+      ['es', 'done'],
+      ['ca', 'source'],
+      ['en', 'none'],
+    ])
+    expect(body.locales[1]).toMatchObject({
+      sourceLocale: null,
+      stale: false,
+      changed: 0,
+      missing: 0,
+      kept: 0,
+    })
+  })
+
+  it('keeps the own state of a locale used as a source and later translated into', async () => {
+    const { req } = request({
+      query: 'collection=events&id=e1',
+      records: [
+        { ...recent('en', 'done'), sourceLocale: 'ca', fields: {} },
+        { ...recent('ca', 'running'), sourceLocale: 'es' },
+      ],
+    })
+
+    const response = await endpoint(settings(), '/translator/status')(req)
+    const body = (await response.json()) as {
+      locales: { locale: string; state: string }[]
+    }
+
+    expect(body.locales.map(({ locale, state }) => [locale, state])).toEqual([
+      ['es', 'source'],
+      ['ca', 'running'],
+      ['en', 'done'],
+    ])
   })
 
   it('flags as stale a translation whose field someone emptied in the target', async () => {

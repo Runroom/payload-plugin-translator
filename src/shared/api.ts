@@ -34,9 +34,10 @@ export type LocaleStatus = {
   locale: string
   /**
    * `failed` also covers a job that stopped updating its record for 15 minutes, for
-   * example because the process died.
+   * example because the process died. `source` is a locale without a translation of its
+   * own that other locales were translated from; `none`, one nobody translated from.
    */
-  state: 'none' | 'queued' | 'running' | 'done' | 'failed'
+  state: 'none' | 'source' | 'queued' | 'running' | 'done' | 'failed'
   /** Locale it was last translated from; `null` without a record. */
   sourceLocale: string | null
   /** `changed > 0 || missing > 0`, only measured when `state` is `done`. */

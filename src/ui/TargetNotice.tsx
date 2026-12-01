@@ -106,7 +106,7 @@ export const TargetNotice = ({
   canReload,
 }: Props): ReactElement | null => {
   const { t } = useTranslator()
-  if (item.state === 'none') return null
+  if (item.state === 'none' || item.state === 'source') return null
   if (isInFlight(item)) {
     return (
       <Notice tone="info" icon="progress" srText={t('translator:translatingThisLocale')}>

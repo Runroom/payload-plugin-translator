@@ -11,6 +11,7 @@ export const en: typeof es = {
       'Translates again from this language the texts someone corrected by hand or that came from an import; those corrections will be lost.',
     submit: 'Translate',
     stateNone: 'Not translated',
+    stateSource: 'Source language',
     stateUpToDate: 'Up to date',
     stateStale: 'Out of date',
     stateQueued: 'Queued',

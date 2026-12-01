@@ -278,7 +278,8 @@ type StatusResponse = {
 
 type LocaleStatus = {
   locale: string
-  state: 'none' | 'queued' | 'running' | 'done' | 'failed'
+  // `source`: no translation of its own, but other locales were translated from it
+  state: 'none' | 'source' | 'queued' | 'running' | 'done' | 'failed'
   sourceLocale: string | null // locale it was last translated from
   stale: boolean // `changed > 0 || missing > 0`, only measured for `done`
   changed: number // fields changed in the source since the last translation
