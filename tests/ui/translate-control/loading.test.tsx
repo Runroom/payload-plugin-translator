@@ -84,6 +84,22 @@ describe('TranslateControl: access and loading', () => {
 })
 
 describe('TranslateControl: open locale outside the entity', () => {
+  it('renders nothing, without asking again, when the server refuses the open locale', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    locale.code = 'en'
+    const fetchMock = vi.fn().mockResolvedValue(respond({ error: 'bad-request' }, 400))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<TranslateControl />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000)
+    })
+
+    expect(String(fetchMock.mock.calls[0]![0])).toContain('locale=en')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(container.innerHTML).toBe('')
+  })
+
   it('renders nothing in a locale the entity is not translated into', async () => {
     locale.code = 'en'
     vi.stubGlobal(

@@ -19,6 +19,7 @@ import {
   input,
   LOCK_TOKEN,
   statefulPayload,
+  syncedAt,
   userOf,
 } from './helpers.js'
 import type { Docs } from './helpers.js'
@@ -75,14 +76,17 @@ describe('runTranslation', () => {
     )
   })
 
-  it('does not send or write denied fields and preserves their previous hashes', async () => {
-    const previousSubtitle = { source: 'previous-source', output: 'previous-output' }
-    const { payload, update, records } = fakePayload({
+  it('does not send or write denied fields and leaves their revisions as they were', async () => {
+    const subtitle = {
+      rev: 4,
+      locales: { es: { hash: 'es-hash', rev: 4 }, ca: { hash: 'ca-hash', rev: 4 } },
+    }
+    const { payload, update, synced } = fakePayload({
       docs: {
         es: { id: 'e1', title: 'Curso', subtitle: 'Secreto' },
         ca: { id: 'e1', title: null, subtitle: null },
       },
-      record: { status: 'done', fields: { subtitle: previousSubtitle } },
+      sync: { subtitle },
     })
     const translate = vi.fn(fakeProvider().translate)
     vi.mocked(requesterPermissions).mockResolvedValueOnce({ title: true })
@@ -97,28 +101,30 @@ describe('runTranslation', () => {
     expect(translate).toHaveBeenCalledTimes(1)
     expect(Object.values(translate.mock.calls[0]![0].units)).toEqual(['Curso'])
     expect(update.mock.calls[0]![0].data).toEqual({ title: '[ca] Curso' })
-    expect(records.mock.calls.at(-1)![0].data.fields).toMatchObject({
-      subtitle: previousSubtitle,
-      title: expect.any(Object),
-    })
+    expect(synced()).toEqual({ subtitle, title: expect.any(Object) })
   })
 
-  it('drops the hashes of paths that no longer exist even with field permissions', async () => {
-    const gone = { source: 'gone-source', output: 'gone-output' }
-    const { payload, records } = fakePayload({
+  it('stores the revisions worked out from the old records the first time it writes', async () => {
+    const { payload, synced } = fakePayload({
       docs: {
-        es: { id: 'e1', title: 'Curso' },
-        ca: { id: 'e1', title: null },
+        es: { id: 'e1', title: 'Curso', subtitle: 'Sub' },
+        ca: { id: 'e1', title: null, subtitle: '[ca] Sub' },
       },
-      record: { status: 'done', fields: { 'agenda.days.d9.label': gone } },
+      record: {
+        status: 'done',
+        translatedAt: '2026-10-01T10:00:00.000Z',
+        fields: {
+          subtitle: { source: fingerprint(['Sub']), output: fingerprint(['[ca] Sub']) },
+        },
+      },
     })
-    vi.mocked(requesterPermissions).mockResolvedValueOnce({ title: true })
 
     await runTranslation({ isLastAttempt: true, payload, input, settings })
 
-    expect(records.mock.calls.at(-1)![0].data.fields).not.toHaveProperty(
-      'agenda.days.d9.label',
-    )
+    expect(synced()).toEqual({
+      title: syncedAt(1, { es: 'Curso', ca: '[ca] Curso' }),
+      subtitle: syncedAt(1, { es: 'Sub', ca: '[ca] Sub' }),
+    })
   })
 
   it('writes the translation as a draft in the target locale with the translator context', async () => {
@@ -156,8 +162,8 @@ describe('runTranslation', () => {
     )
   })
 
-  it('records the hashes of what it wrote and marks the record done', async () => {
-    const { payload, records } = fakePayload({
+  it('marks the record done without fingerprints, which live with the revisions', async () => {
+    const { payload, records, synced } = fakePayload({
       docs: { es: { id: 'e1', title: 'Curso' }, ca: { id: 'e1', title: null } },
     })
 
@@ -165,8 +171,8 @@ describe('runTranslation', () => {
 
     const last = records.mock.calls.at(-1)![0]
     expect(last.data.status).toBe('done')
-    expect(last.data.fields.title.source).toMatch(/^[a-f0-9]{64}$/)
-    expect(last.data.fields.title.output).toMatch(/^[a-f0-9]{64}$/)
+    expect(last.data).not.toHaveProperty('fields')
+    expect(synced()?.title?.locales.ca?.hash).toMatch(/^[a-f0-9]{64}$/)
   })
 
   it('copies a rich text with only an upload to the target without calling the provider', async () => {
@@ -176,7 +182,7 @@ describe('runTranslation', () => {
         children: [{ type: 'upload', relationTo: 'media', value: 'm1', fields: null }],
       },
     }
-    const { payload, update, records } = fakePayload({
+    const { payload, update, records, synced } = fakePayload({
       docs: { es: { id: 'e1', gallery }, ca: { id: 'e1', gallery: null } },
       collections: {
         events: {
@@ -200,7 +206,8 @@ describe('runTranslation', () => {
     expect(update.mock.calls[0]![0].data).toEqual({ gallery })
     const last = records.mock.calls.at(-1)![0]
     expect(last.data.status).toBe('done')
-    expect(last.data.fields.gallery.output).toBe(last.data.fields.gallery.source)
+    const { es, ca } = synced()!.gallery!.locales
+    expect(ca).toEqual(es)
   })
 
   it('does not write the document when nothing needs translating', async () => {
@@ -407,7 +414,7 @@ describe('runTranslation', () => {
       es: { id: 'e1', title: 'Curso', subtitle: 'Sub' },
       ca: { id: 'e1', title: null, subtitle: 'Antic' },
     }
-    const { payload, update } = statefulPayload(docs)
+    const { payload, update, synced } = statefulPayload(docs)
     type Write = (args: {
       collection: string
       data: Record<string, unknown>
@@ -417,7 +424,7 @@ describe('runTranslation', () => {
     // Payload keeps the previous value of a field whose row-level `access.update` says no,
     // without an error; the fake drops `subtitle` from the save the same way.
     writes.mockImplementation(async args => {
-      if (args.collection === RECORDS_SLUG) return write(args)
+      if (args.collection !== 'events') return write(args)
       const { subtitle: _refused, ...data } = args.data
       return write({ ...args, data })
     })
@@ -434,18 +441,8 @@ describe('runTranslation', () => {
       collection: RECORDS_SLUG as never,
       where: { and: [{ targetLocale: { equals: 'ca' } }] } as never,
     })
-    const record = saved[0] as unknown as {
-      status: string
-      kept: string[]
-      fields: Record<string, { output: string | null }>
-    }
-    expect(record).toMatchObject({ status: 'done', kept: ['subtitle'] })
-    expect(record.fields.subtitle).toEqual({
-      source: expect.any(String),
-      output: null,
-      sourceLocale: 'es',
-    })
-    expect(record.fields.title!.output).toEqual(expect.any(String))
+    expect(saved[0]).toMatchObject({ status: 'done', kept: ['subtitle'] })
+    expect(synced()).toEqual({ title: syncedAt(1, { es: 'Curso', ca: '[ca] Curso' }) })
   })
 
   it('cancels when the collection is not registered in Payload', async () => {
@@ -474,23 +471,17 @@ describe('runTranslation', () => {
     })
   })
 
-  it('stores the exact fingerprints of source and translation', async () => {
-    const { payload, records } = fakePayload(pending)
+  it('stores the exact fingerprints of source and translation, at a first revision', async () => {
+    const { payload, synced } = fakePayload(pending)
 
     await runTranslation({ isLastAttempt: true, payload, input, settings })
 
-    expect(records.mock.calls.at(-1)![0].data.fields.title).toEqual({
-      source: fingerprint(['Curso']),
-      output: fingerprint(['[ca] Curso']),
-      sourceLocale: 'es',
-    })
+    expect(synced()).toEqual({ title: syncedAt(1, { es: 'Curso', ca: '[ca] Curso' }) })
   })
 
-  it('merges unchanged, kept and translated hashes into the final record', async () => {
-    const previous = {
-      title: { source: fingerprint(['Curso']), output: fingerprint(['[ca] Curso']) },
-    }
-    const { payload, records } = fakePayload({
+  it('touches only the revisions of what it translated, next to unchanged and kept fields', async () => {
+    const title = syncedAt(1, { es: 'Curso', ca: '[ca] Curso' })
+    const { payload, records, synced } = fakePayload({
       docs: {
         es: {
           id: 'e1',
@@ -505,7 +496,7 @@ describe('runTranslation', () => {
           agenda: { days: [{ id: 'd1', label: null }] },
         },
       },
-      record: { fields: previous },
+      sync: { title },
     })
 
     await runTranslation({ isLastAttempt: true, payload, input, settings })
@@ -513,23 +504,14 @@ describe('runTranslation', () => {
     const data = records.mock.calls.at(-1)![0].data
     expect(data.status).toBe('done')
     expect(data.kept).toEqual(['subtitle'])
-    expect(Object.keys(data.fields)).toHaveLength(3)
-    // Every entry names the locale it was taken from, the unchanged one included.
-    expect(data.fields.title).toEqual({ ...previous.title, sourceLocale: 'es' })
-    expect(data.fields.subtitle).toEqual({
-      source: fingerprint(['Sub']),
-      output: null,
-      sourceLocale: 'es',
-    })
-    expect(Object.values(data.fields)).toContainEqual({
-      source: fingerprint(['Día 1']),
-      output: fingerprint(['[ca] Día 1']),
-      sourceLocale: 'es',
+    expect(synced()).toEqual({
+      title,
+      'agenda.days.d1.label': syncedAt(1, { es: 'Día 1', ca: '[ca] Día 1' }),
     })
   })
 
   it('marks done with the kept fields when nothing needs translating', async () => {
-    const { payload, records, update } = fakePayload({
+    const { payload, records, update, synced } = fakePayload({
       docs: { es: { id: 'e1', title: 'Curso' }, ca: { id: 'e1', title: 'Curs editat' } },
     })
 
@@ -539,7 +521,7 @@ describe('runTranslation', () => {
     const data = records.mock.calls.at(-1)![0].data
     expect(data.status).toBe('done')
     expect(data.kept).toEqual(['title'])
-    expect(data.fields.title.output).toBeNull()
+    expect(synced()).toBeNull()
   })
 })
 
@@ -549,7 +531,7 @@ describe('runTranslation and hooks that rewrite what it writes', () => {
       es: { id: 'e1', title: 'Curso Intensivo' },
       ca: { id: 'e1', title: null },
     }
-    const { payload, update } = statefulPayload(docs)
+    const { payload, update, synced } = statefulPayload(docs)
     type Write = (args: {
       collection: string
       locale: string
@@ -571,12 +553,8 @@ describe('runTranslation and hooks that rewrite what it writes', () => {
       collection: RECORDS_SLUG as never,
       where: { and: [{ targetLocale: { equals: 'ca' } }] } as never,
     })
-    const record = saved[0] as unknown as {
-      status: string
-      fields: Record<string, { output: string }>
-    }
-    expect(record.status).toBe('done')
-    expect(record.fields.title?.output).toBe(fingerprint(['[ca] curso intensivo']))
+    expect((saved[0] as unknown as { status: string }).status).toBe('done')
+    expect(synced()?.title?.locales.ca?.hash).toBe(fingerprint(['[ca] curso intensivo']))
 
     // On the next pass the normalized text is still ours: nothing to translate.
     const translate = vi.fn(fakeProvider().translate)
@@ -637,7 +615,7 @@ const editingTarget = (
 
 describe('runTranslation and a target edited while the provider runs', () => {
   it('keeps the field the editor filled instead of overwriting it, even when asked to overwrite', async () => {
-    const { payload, update, records } = fakePayload({
+    const { payload, update, records, synced } = fakePayload({
       docs: { es: { id: 'e1', title: 'Curso' }, ca: { id: 'e1', title: null } },
     })
 
@@ -653,16 +631,12 @@ describe('runTranslation and a target edited while the provider runs', () => {
     ])
     const data = records.mock.calls.at(-1)![0].data
     expect(data).toMatchObject({ status: 'done', kept: ['title'] })
-    expect(data.fields.title).toEqual({
-      source: fingerprint(['Curso']),
-      output: null,
-      sourceLocale: 'es',
-    })
+    expect(synced()).toBeNull()
     expect(data).not.toHaveProperty('translatedAt')
   })
 
   it('still writes the planned fields the editor did not touch', async () => {
-    const { payload, update, records } = fakePayload({
+    const { payload, update, records, synced } = fakePayload({
       docs: {
         es: { id: 'e1', title: 'Curso', subtitle: 'Sub' },
         ca: { id: 'e1', title: null, subtitle: null },
@@ -682,14 +656,7 @@ describe('runTranslation and a target edited while the provider runs', () => {
     ])
     const data = records.mock.calls.at(-1)![0].data
     expect(data).toMatchObject({ status: 'done', kept: ['title'] })
-    expect(data.fields).toEqual({
-      title: { source: fingerprint(['Curso']), output: null, sourceLocale: 'es' },
-      subtitle: {
-        source: fingerprint(['Sub']),
-        output: fingerprint(['[ca] Sub']),
-        sourceLocale: 'es',
-      },
-    })
+    expect(synced()).toEqual({ subtitle: syncedAt(1, { es: 'Sub', ca: '[ca] Sub' }) })
     expect(data.translatedAt).toEqual(expect.any(String))
   })
 })

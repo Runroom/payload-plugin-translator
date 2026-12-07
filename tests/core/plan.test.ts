@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import { fingerprint, fingerprintOf } from '../../src/core/fingerprint.js'
 import { validateUrl } from '../../src/core/lexical.js'
-import { countChanged, countMissing, planTranslation } from '../../src/core/plan.js'
+import {
+  behindOf,
+  countPending,
+  newerPaths,
+  planTranslation,
+} from '../../src/core/plan.js'
+import type { SyncState } from '../../src/core/sync.js'
 import type { TranslatableValue } from '../../src/core/types.js'
 import { unitsOf } from '../../src/core/units.js'
 
@@ -15,19 +21,38 @@ const field = (path: string, value: unknown): TranslatableValue => ({
 
 const hashOf = (value: string): string => fingerprint(unitsOf(field('x', value)))!
 
+// A field whose locales hold the given texts at the given revisions.
+const synced = (
+  rev: number,
+  locales: Record<string, [text: string, rev: number]>,
+): SyncState[string] => ({
+  rev,
+  locales: Object.fromEntries(
+    Object.entries(locales).map(([locale, [text, at]]) => [
+      locale,
+      { hash: hashOf(text), rev: at },
+    ]),
+  ),
+})
+
+const pair = { sourceLocale: 'es', targetLocale: 'en' }
+
 describe('planTranslation', () => {
-  it('translates fields whose target is empty', () => {
+  it('translates fields whose target is empty, as a first revision', () => {
     const plan = planTranslation({
+      ...pair,
       source: [field('title', 'Curso')],
       target: [field('title', null)],
       overwriteEdited: false,
     })
 
     expect(plan.translate.map(value => value.path)).toEqual(['title'])
+    expect(plan.revisions).toEqual({ title: 1 })
   })
 
   it('skips empty source fields without touching the target', () => {
     const plan = planTranslation({
+      ...pair,
       source: [field('title', '  ')],
       target: [field('title', 'Course')],
       overwriteEdited: false,
@@ -37,168 +62,122 @@ describe('planTranslation', () => {
     expect(plan.kept).toEqual([])
   })
 
-  it('leaves untouched a field still holding its last output when the source did not change', () => {
+  it('leaves untouched a target in sync with the source', () => {
     const plan = planTranslation({
+      ...pair,
       source: [field('title', 'Curso')],
       target: [field('title', 'Course')],
-      previous: { title: { source: hashOf('Curso'), output: hashOf('Course') } },
+      sync: { title: synced(1, { es: ['Curso', 1], en: ['Course', 1] }) },
       overwriteEdited: false,
     })
 
-    expect(plan.translate).toEqual([])
-    expect(plan.hashes.title).toEqual({
-      source: hashOf('Curso'),
-      output: hashOf('Course'),
-    })
+    expect(plan).toEqual({ translate: [], kept: [], targetHashes: {}, revisions: {} })
   })
 
-  it('re-translates a field still holding its last output when the source changed', () => {
+  it('re-translates a synced target when the source changed, as a new revision', () => {
     const plan = planTranslation({
+      ...pair,
       source: [field('title', 'Curso nuevo')],
       target: [field('title', 'Course')],
-      previous: { title: { source: hashOf('Curso'), output: hashOf('Course') } },
+      sync: { title: synced(1, { es: ['Curso', 1], en: ['Course', 1] }) },
       overwriteEdited: false,
     })
 
     expect(plan.translate.map(value => value.path)).toEqual(['title'])
+    expect(plan.revisions).toEqual({ title: 2 })
   })
 
-  it('keeps a target someone edited by hand, recording the source it was checked against', () => {
+  it('keeps a target someone edited by hand', () => {
     const plan = planTranslation({
+      ...pair,
       source: [field('title', 'Curso nuevo')],
       target: [field('title', 'Corrected course')],
-      previous: { title: { source: hashOf('Curso'), output: hashOf('Course') } },
+      sync: { title: synced(1, { es: ['Curso', 1], en: ['Course', 1] }) },
       overwriteEdited: false,
     })
 
     expect(plan.translate).toEqual([])
     expect(plan.kept).toEqual(['title'])
-    expect(plan.hashes.title).toEqual({ source: hashOf('Curso nuevo'), output: null })
   })
 
   it('keeps a target that was never ours, such as one written by an import', () => {
     const plan = planTranslation({
-      source: [field('shortDescription', 'Descripción')],
-      target: [field('shortDescription', 'Descripció importada')],
+      ...pair,
+      source: [field('title', 'Curso')],
+      target: [field('title', 'Imported course')],
       overwriteEdited: false,
     })
 
-    expect(plan.kept).toEqual(['shortDescription'])
+    expect(plan.translate).toEqual([])
+    expect(plan.kept).toEqual(['title'])
   })
 
   it('overwrites edited targets when asked to', () => {
     const plan = planTranslation({
-      source: [field('title', 'Curso nuevo')],
-      target: [field('title', 'Corrected course')],
-      previous: { title: { source: hashOf('Curso'), output: hashOf('Course') } },
+      ...pair,
+      source: [field('title', 'Curso')],
+      target: [field('title', 'Imported course')],
       overwriteEdited: true,
     })
 
     expect(plan.translate.map(value => value.path)).toEqual(['title'])
+    expect(plan.kept).toEqual([])
   })
 
-  it('re-translates a field still holding its last output when the source locale changed', () => {
-    const plan = planTranslation({
-      source: [field('title', 'Gift')],
-      target: [field('title', 'cadeau')],
-      previous: { title: { source: hashOf('Gift'), output: hashOf('cadeau') } },
-      overwriteEdited: false,
-      sourceLocale: 'de',
-      previousSourceLocale: 'en',
-    })
+  // en → es and fr; the es title is edited; es → fr and then es → en.
+  it('sends only the field edited in a translated locale to the other locales', () => {
+    const sync: SyncState = {
+      title: synced(1, { en: ['Course', 1], es: ['Curso', 1], fr: ['Cours', 1] }),
+      lead: synced(1, { en: ['Intro', 1], es: ['Entrada', 1], fr: ['Entrée', 1] }),
+    }
+    const source = [field('title', 'Curso avanzado'), field('lead', 'Entrada')]
 
-    expect(plan.translate.map(value => value.path)).toEqual(['title'])
-    expect(plan.hashes).toEqual({})
-  })
-
-  it('still keeps a target edited by hand when the source locale changed', () => {
-    const plan = planTranslation({
-      source: [field('title', 'Gift')],
-      target: [field('title', 'Corrigé à la main')],
-      previous: { title: { source: hashOf('Gift'), output: hashOf('cadeau') } },
-      overwriteEdited: false,
-      sourceLocale: 'de',
-      previousSourceLocale: 'en',
-    })
-
-    expect(plan.translate).toEqual([])
-    expect(plan.kept).toEqual(['title'])
-  })
-
-  // One record holds entries from several runs when a field was left out of one (a
-  // requester who may not touch it, a refused write). The entry's own locale decides.
-  it('re-translates a field whose entry came from another locale than the record says', () => {
-    const plan = planTranslation({
-      source: [field('title', 'Gift')],
-      target: [field('title', 'cadeau')],
-      previous: {
-        title: { source: hashOf('Gift'), output: hashOf('cadeau'), sourceLocale: 'en' },
-      },
-      overwriteEdited: false,
-      sourceLocale: 'de',
-      previousSourceLocale: 'de',
-    })
-
-    expect(plan.translate.map(value => value.path)).toEqual(['title'])
-  })
-
-  it('leaves alone a field whose entry came from this locale although the record says another', () => {
-    const entry = { source: hashOf('Gift'), output: hashOf('cadeau'), sourceLocale: 'de' }
-    const plan = planTranslation({
-      source: [field('title', 'Gift')],
-      target: [field('title', 'cadeau')],
-      previous: { title: entry },
-      overwriteEdited: false,
-      sourceLocale: 'de',
-      previousSourceLocale: 'en',
-    })
-
-    expect(plan.translate).toEqual([])
-    expect(plan.hashes.title).toEqual(entry)
-  })
-
-  it('still keeps a hand edit whose entry came from another locale', () => {
-    const plan = planTranslation({
-      source: [field('title', 'Gift')],
-      target: [field('title', 'Corrigé à la main')],
-      previous: {
-        title: { source: hashOf('Gift'), output: hashOf('cadeau'), sourceLocale: 'en' },
-      },
-      overwriteEdited: false,
-      sourceLocale: 'de',
-      previousSourceLocale: 'de',
-    })
-
-    expect(plan.translate).toEqual([])
-    expect(plan.kept).toEqual(['title'])
-    expect(plan.hashes.title).toEqual({
-      source: hashOf('Gift'),
-      output: null,
-      sourceLocale: 'de',
-    })
-  })
-
-  it('stamps the kept and unchanged entries with the locale translated from', () => {
-    const plan = planTranslation({
-      source: [field('title', 'Curso'), field('subtitle', 'Sub')],
-      target: [field('title', 'Course'), field('subtitle', 'Edited')],
-      previous: { title: { source: hashOf('Curso'), output: hashOf('Course') } },
-      overwriteEdited: false,
+    const toFrench = planTranslation({
       sourceLocale: 'es',
-      previousSourceLocale: 'es',
+      targetLocale: 'fr',
+      source,
+      target: [field('title', 'Cours'), field('lead', 'Entrée')],
+      sync,
+      overwriteEdited: false,
+    })
+    const toOriginal = planTranslation({
+      sourceLocale: 'es',
+      targetLocale: 'en',
+      source,
+      target: [field('title', 'Course'), field('lead', 'Intro')],
+      sync,
+      overwriteEdited: false,
     })
 
-    expect(plan.hashes).toEqual({
-      title: { source: hashOf('Curso'), output: hashOf('Course'), sourceLocale: 'es' },
-      subtitle: { source: hashOf('Sub'), output: null, sourceLocale: 'es' },
-    })
+    expect(toFrench.translate.map(value => value.path)).toEqual(['title'])
+    expect(toFrench.kept).toEqual([])
+    expect(toOriginal.translate.map(value => value.path)).toEqual(['title'])
+    expect(toOriginal.kept).toEqual([])
+  })
+
+  it('keeps a target that holds a newer revision than the source, unless overwriting', () => {
+    const args = {
+      sourceLocale: 'en',
+      targetLocale: 'es',
+      source: [field('title', 'Course')],
+      target: [field('title', 'Curso avanzado')],
+      sync: { title: synced(2, { en: ['Course', 1], es: ['Curso avanzado', 2] }) },
+    }
+
+    const kept = planTranslation({ ...args, overwriteEdited: false })
+    const forced = planTranslation({ ...args, overwriteEdited: true })
+
+    expect(kept).toMatchObject({ translate: [], kept: ['title'] })
+    expect(forced.translate.map(value => value.path)).toEqual(['title'])
+    expect(forced.revisions).toEqual({ title: 3 })
   })
 
   it('records the target fingerprint seen at planning time for every planned field', () => {
     const plan = planTranslation({
-      source: [field('title', 'Curso'), field('subtitle', 'Sub')],
+      ...pair,
+      source: [field('title', 'Curso'), field('subtitle', 'Sub nuevo')],
       target: [field('title', null), field('subtitle', 'Old')],
-      previous: { subtitle: { source: hashOf('Antes'), output: hashOf('Old') } },
+      sync: { subtitle: synced(1, { es: ['Sub', 1], en: ['Old', 1] }) },
       overwriteEdited: false,
     })
 
@@ -208,6 +187,7 @@ describe('planTranslation', () => {
 
   it('translates a new agenda row while leaving the existing ones alone', () => {
     const plan = planTranslation({
+      ...pair,
       source: [
         field('agenda.days.d1.label', 'Día 1'),
         field('agenda.days.d2.label', 'Día 2'),
@@ -216,38 +196,22 @@ describe('planTranslation', () => {
         field('agenda.days.d1.label', 'Day 1'),
         field('agenda.days.d2.label', null),
       ],
-      previous: {
-        'agenda.days.d1.label': { source: hashOf('Día 1'), output: hashOf('Day 1') },
-      },
+      sync: { 'agenda.days.d1.label': synced(1, { es: ['Día 1', 1], en: ['Day 1', 1] }) },
       overwriteEdited: false,
     })
 
     expect(plan.translate.map(value => value.path)).toEqual(['agenda.days.d2.label'])
   })
 
-  it('does not translate a field with previous.output === null (kept from a prior pass) when target has a value and source changed', () => {
-    const plan = planTranslation({
-      source: [field('title', 'Curso nuevo')],
-      target: [field('title', 'Edited by hand')],
-      previous: { title: { source: hashOf('Curso'), output: null } },
-      overwriteEdited: false,
-    })
-
-    expect(plan.translate).toEqual([])
-    expect(plan.kept).toEqual(['title'])
-    expect(plan.hashes.title).toEqual({ source: hashOf('Curso nuevo'), output: null })
-  })
-
   it('translates a source field that has no entry in target at all (new row)', () => {
     const plan = planTranslation({
+      ...pair,
       source: [
         field('agenda.days.d1.label', 'Día 1'),
         field('agenda.days.d2.label', 'Día 2'),
       ],
       target: [field('agenda.days.d1.label', 'Day 1')],
-      previous: {
-        'agenda.days.d1.label': { source: hashOf('Día 1'), output: hashOf('Day 1') },
-      },
+      sync: { 'agenda.days.d1.label': synced(1, { es: ['Día 1', 1], en: ['Day 1', 1] }) },
       overwriteEdited: false,
     })
 
@@ -255,75 +219,111 @@ describe('planTranslation', () => {
   })
 })
 
-describe('countChanged', () => {
-  it('counts the source fields that changed or appeared since the last translation', () => {
-    const hashes = {
-      title: { source: hashOf('Curso'), output: hashOf('Course') },
-      subtitle: { source: hashOf('Sub'), output: hashOf('Sub') },
-    }
+describe('countPending', () => {
+  const sync: SyncState = {
+    title: synced(1, { es: ['Curso', 1], en: ['Course', 1] }),
+    subtitle: synced(1, { es: ['Sub', 1], en: ['Subtitle', 1] }),
+    lead: synced(1, { es: ['Entrada', 1], en: ['Intro', 1] }),
+    note: synced(1, { es: ['Nota', 1], en: ['Note', 1] }),
+  }
 
+  it('tells what a translation would update, fill and keep', () => {
     expect(
-      countChanged({
-        source: [field('title', 'Curso'), field('subtitle', 'Sub')],
-        hashes,
-      }),
-    ).toBe(0)
-    expect(
-      countChanged({
-        source: [field('title', 'Curso 2'), field('subtitle', 'Sub')],
-        hashes,
-      }),
-    ).toBe(1)
-    expect(
-      countChanged({
+      countPending({
+        ...pair,
+        sync,
         source: [
-          field('title', 'Curso 2'),
+          field('title', 'Curso nuevo'),
           field('subtitle', 'Sub'),
-          field('meta.description', 'Desc'),
+          field('lead', 'Entrada'),
+          field('note', 'Nota'),
+          field('extra', ''),
         ],
-        hashes,
+        target: [
+          field('title', 'Course'),
+          field('subtitle', '  '),
+          field('lead', 'Intro, corrected'),
+          field('note', 'Note'),
+          field('extra', 'Only here'),
+        ],
       }),
-    ).toBe(2)
+    ).toEqual({ changed: 1, missing: 1, newer: 1 })
   })
 
-  it('ignores empty source fields', () => {
-    expect(countChanged({ source: [field('title', '')], hashes: {} })).toBe(0)
+  it('finds nothing pending in the original locale right after translating from it', () => {
+    expect(
+      countPending({
+        sourceLocale: 'en',
+        targetLocale: 'es',
+        sync,
+        source: [field('title', 'Course')],
+        target: [field('title', 'Curso')],
+      }),
+    ).toEqual({ changed: 0, missing: 0, newer: 0 })
   })
 
-  // Its text in the locale compared against was never translated: the next run would
-  // translate it again, so it is reported as changed without reading the other locale.
-  it('counts a field whose entry came from another locale as changed', () => {
-    const source = [field('title', 'Same')]
-    const fromEnglish = {
-      title: { source: hashOf('Same'), output: hashOf('[ca] Same'), sourceLocale: 'en' },
-    }
-
-    expect(countChanged({ source, hashes: fromEnglish, sourceLocale: 'es' })).toBe(1)
-    expect(countChanged({ source, hashes: fromEnglish, sourceLocale: 'en' })).toBe(0)
-    // An entry without a locale of its own comes from the record's.
-    const unstamped = { title: { source: hashOf('Same'), output: hashOf('[ca] Same') } }
-    expect(countChanged({ source, hashes: unstamped, sourceLocale: 'es' })).toBe(0)
+  it('counts a field absent from the target as missing', () => {
+    expect(
+      countPending({ ...pair, sync: {}, source: [field('title', 'Curso')], target: [] }),
+    ).toEqual({ changed: 0, missing: 1, newer: 0 })
   })
 })
 
-describe('countMissing', () => {
-  it('counts the source fields that are empty or absent in the target', () => {
+describe('newerPaths and behindOf', () => {
+  const sync: SyncState = {
+    title: synced(2, { en: ['Course', 1], es: ['Curso avanzado', 2], fr: ['Cours', 2] }),
+    lead: synced(1, { en: ['Intro', 1], es: ['Entrada', 1], fr: ['Entrée', 1] }),
+    note: synced(1, { en: ['Note', 1] }),
+  }
+  const open = [field('title', 'Course'), field('lead', 'Intro'), field('note', 'Note')]
+  const newerIn = (targetLocale: string, target: TranslatableValue[]): string[] =>
+    newerPaths({ sourceLocale: 'en', targetLocale, sync, source: open, target })
+
+  it('lists the fields another locale holds a newer revision or a pending edit of', () => {
     expect(
-      countMissing({
-        source: [
-          field('title', 'Curso'),
-          field('subtitle', 'Sub'),
-          field('lead', 'Intro'),
-        ],
-        target: [field('title', 'Course'), field('subtitle', '  ')],
-      }),
-    ).toBe(2)
+      newerIn('es', [
+        field('title', 'Curso avanzado'),
+        field('lead', 'Entrada, corregida'),
+        field('note', ''),
+      ]),
+    ).toEqual(['title', 'lead'])
   })
 
-  it('ignores fields that are empty in the source too', () => {
+  it('does not call a pending edit newer than another pending edit', () => {
     expect(
-      countMissing({ source: [field('title', '')], target: [field('title', null)] }),
-    ).toBe(0)
+      newerPaths({
+        sourceLocale: 'en',
+        targetLocale: 'es',
+        sync,
+        source: [field('lead', 'Intro, rewritten')],
+        target: [field('lead', 'Entrada, corregida')],
+      }),
+    ).toEqual([])
+  })
+
+  it('counts each field once and names the locale that is newer on most of them', () => {
+    expect(
+      behindOf([
+        { locale: 'es', paths: ['title'] },
+        { locale: 'fr', paths: ['title', 'lead'] },
+      ]),
+    ).toEqual({ behind: 2, newestLocale: 'fr' })
+  })
+
+  it('settles a tie by the order of the locales', () => {
+    expect(
+      behindOf([
+        { locale: 'es', paths: ['title'] },
+        { locale: 'fr', paths: ['lead'] },
+      ]),
+    ).toEqual({ behind: 2, newestLocale: 'es' })
+  })
+
+  it('names no locale when the open one is not behind', () => {
+    expect(behindOf([{ locale: 'es', paths: [] }])).toEqual({
+      behind: 0,
+      newestLocale: null,
+    })
   })
 })
 
@@ -621,6 +621,7 @@ describe('planTranslation with a richText without text', () => {
 
   it('copies it to an empty target and leaves it once the target holds it', () => {
     const first = planTranslation({
+      ...pair,
       source: [uploadOnly('gallery', state)],
       target: [uploadOnly('gallery', null)],
       overwriteEdited: false,
@@ -629,68 +630,76 @@ describe('planTranslation with a richText without text', () => {
 
     const hash = fingerprintOf(uploadOnly('gallery', state))!
     const again = planTranslation({
+      ...pair,
       source: [uploadOnly('gallery', state)],
       target: [uploadOnly('gallery', state)],
-      previous: { gallery: { source: hash, output: hash } },
+      sync: {
+        gallery: { rev: 1, locales: { es: { hash, rev: 1 }, en: { hash, rev: 1 } } },
+      },
       overwriteEdited: false,
     })
     expect(again.translate).toEqual([])
   })
 
-  it('counts it as changed and as missing like any other field', () => {
-    const source = [uploadOnly('gallery', state)]
-
-    expect(countChanged({ source, hashes: {} })).toBe(1)
-    expect(countMissing({ source, target: [uploadOnly('gallery', null)] })).toBe(1)
+  it('counts it as missing like any other field', () => {
+    expect(
+      countPending({
+        ...pair,
+        sync: {},
+        source: [uploadOnly('gallery', state)],
+        target: [uploadOnly('gallery', null)],
+      }),
+    ).toEqual({ changed: 0, missing: 1, newer: 0 })
   })
 })
 
 describe('planTranslation with overwriteEdited', () => {
-  it('translates again a field that would otherwise be kept as edited by hand', () => {
+  it('leaves alone a field in sync with the source', () => {
     const plan = planTranslation({
-      source: [field('title', 'Curso')],
-      target: [field('title', 'Curs corregit')],
-      previous: { title: { source: hashOf('Curso'), output: hashOf('Curs') } },
-      overwriteEdited: true,
-    })
-
-    expect(plan.translate.map(value => value.path)).toEqual(['title'])
-    expect(plan.kept).toEqual([])
-  })
-
-  it('leaves alone a field whose source and output are unchanged', () => {
-    const previous = { title: { source: hashOf('Curso'), output: hashOf('Course') } }
-    const plan = planTranslation({
+      ...pair,
       source: [field('title', 'Curso')],
       target: [field('title', 'Course')],
-      previous,
+      sync: { title: synced(1, { es: ['Curso', 1], en: ['Course', 1] }) },
       overwriteEdited: true,
     })
 
     expect(plan.translate).toEqual([])
-    expect(plan.hashes).toEqual(previous)
+  })
+
+  // The source is already at the field's latest revision, so every target it overwrites
+  // lands on that one: a second target does not leave the first behind.
+  it('overwrites a hand edit at the revision the source already holds', () => {
+    const plan = planTranslation({
+      ...pair,
+      source: [field('title', 'Curso')],
+      target: [field('title', 'Corrected course')],
+      sync: { title: synced(1, { es: ['Curso', 1], en: ['Course', 1] }) },
+      overwriteEdited: true,
+    })
+
+    expect(plan.translate.map(value => value.path)).toEqual(['title'])
+    expect(plan.revisions).toEqual({ title: 1 })
   })
 })
 
 describe('planTranslation when the source is emptied and filled again', () => {
   it('keeps the old translation as its own, so the refilled source is translated again', () => {
-    const translated = {
-      title: { source: hashOf('Curso'), output: hashOf('[ca] Curso') },
-    }
+    const sync = { title: synced(1, { es: ['Curso', 1], en: ['[en] Curso', 1] }) }
 
     const emptied = planTranslation({
+      ...pair,
       source: [field('title', '')],
-      target: [field('title', '[ca] Curso')],
-      previous: translated,
+      target: [field('title', '[en] Curso')],
+      sync,
       overwriteEdited: false,
     })
     expect(emptied.translate).toEqual([])
-    expect(emptied.hashes).toEqual(translated)
 
     const refilled = planTranslation({
+      ...pair,
       source: [field('title', 'Curso nuevo')],
-      target: [field('title', '[ca] Curso')],
-      previous: emptied.hashes,
+      target: [field('title', '[en] Curso')],
+      sync,
       overwriteEdited: false,
     })
     expect(refilled.translate.map(value => value.path)).toEqual(['title'])

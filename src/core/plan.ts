@@ -1,178 +1,131 @@
 import { fingerprintOf } from './fingerprint.js'
+import type { Decision, Standing, SyncState } from './sync.js'
+import { decide, revisionOf, standingOf } from './sync.js'
 import type { TranslatableValue } from './types.js'
-
-// `sourceLocale` is the locale the `source` fingerprint was taken from. It is kept per
-// field because one record can hold entries from several runs: a field the requester may
-// not touch, or whose write was refused, keeps the entry of an earlier run from another
-// locale while the record itself names the locale of the last run.
-export type FieldHashes = Record<
-  string,
-  { source: string; output: string | null; sourceLocale?: string }
->
 
 export type TranslationPlan = {
   translate: TranslatableValue[]
-  hashes: FieldHashes
   kept: string[]
   // Target fingerprint of every field in `translate` when it was planned, to notice a
   // field edited while the provider ran.
   targetHashes: Record<string, string | null>
+  // The revision every field in `translate` is written at.
+  revisions: Record<string, number>
 }
 
-type Decision = 'translate' | 'unchanged' | 'kept'
-
-type Locales = { sourceLocale?: string; previousSourceLocale?: string }
-
-// Up to date: the target still holds our output of this very source text, taken from this
-// source locale. The same text in another source locale may mean something else, so a
-// translation from a different locale is never up to date, however equal the fingerprints
-// are. The entry's own locale decides; without one, the record's.
-const isUpToDate = ({
-  sourceHash,
-  targetHash,
-  previous,
-  locales,
-}: {
-  sourceHash: string
-  targetHash: string | null
-  previous: FieldHashes[string] | undefined
-  locales: Locales
-}): boolean =>
-  previous !== undefined &&
-  previous.output !== null &&
-  targetHash === previous.output &&
-  previous.source === sourceHash &&
-  isSameSource(
-    locales.sourceLocale,
-    previous.sourceLocale ?? locales.previousSourceLocale,
-  )
-
-const decide = ({
-  sourceHash,
-  targetHash,
-  previous,
-  overwriteEdited,
-  locales,
-}: {
-  sourceHash: string
-  targetHash: string | null
-  previous: FieldHashes[string] | undefined
-  overwriteEdited: boolean
-  locales: Locales
-}): Decision => {
-  if (isUpToDate({ sourceHash, targetHash, previous, locales })) return 'unchanged'
-  const ours =
-    previous !== undefined && previous.output !== null && targetHash === previous.output
-  // `overwriteEdited` only affects fields that would be `kept`; up-to-date fields are not
-  // translated again.
-  if (targetHash === null || ours || overwriteEdited) return 'translate'
-  return 'kept'
-}
-
-// What every entry a run writes carries: the locale translated from, when known.
-const stampOf = (sourceLocale?: string): { sourceLocale?: string } =>
-  sourceLocale === undefined ? {} : { sourceLocale }
-
-// Without both locales the source counts as the same.
-export const isSameSource = (
-  sourceLocale?: string,
-  previousSourceLocale?: string,
-): boolean =>
-  sourceLocale === undefined ||
-  previousSourceLocale === undefined ||
-  sourceLocale === previousSourceLocale
-
-export const planTranslation = ({
-  source,
-  target,
-  previous = {},
-  overwriteEdited,
-  sourceLocale,
-  previousSourceLocale,
-}: {
+type Pair = {
   source: TranslatableValue[]
   target: TranslatableValue[]
-  previous?: FieldHashes
-  overwriteEdited: boolean
-  // Locale translated from now and the one `previous` was translated from.
-  sourceLocale?: string
-  previousSourceLocale?: string
-}): TranslationPlan => {
-  const targetByPath = new Map(target.map(value => [value.path, value]))
-  const locales = { sourceLocale, previousSourceLocale }
-  const stamp = stampOf(sourceLocale)
-  const plan: TranslationPlan = { translate: [], hashes: {}, kept: [], targetHashes: {} }
+  sync: SyncState
+  sourceLocale: string
+  targetLocale: string
+}
 
-  for (const value of source) {
-    const sourceHash = fingerprintOf(value)
-    if (sourceHash === null) {
-      // Keep the hashes of an emptied source field. When it is filled again, the old
-      // translation must still count as ours, not as edited by hand.
-      const kept = previous[value.path]
-      if (kept !== undefined) plan.hashes[value.path] = kept
-      continue
-    }
+type Assessed = {
+  value: TranslatableValue
+  targetHash: string | null
+  source: Standing
+  target: Standing
+}
+
+const assess = ({
+  source,
+  target,
+  sync,
+  sourceLocale,
+  targetLocale,
+}: Pair): Assessed[] => {
+  const targetByPath = new Map(target.map(value => [value.path, value]))
+  return source.map(value => {
     const targetValue = targetByPath.get(value.path)
     const targetHash = targetValue ? fingerprintOf(targetValue) : null
-    const before = previous[value.path]
-    const decision = decide({
-      sourceHash,
+    const field = sync[value.path]
+    return {
+      value,
       targetHash,
-      previous: before,
-      overwriteEdited,
-      locales,
+      source: standingOf({ field, locale: sourceLocale, hash: fingerprintOf(value) }),
+      target: standingOf({ field, locale: targetLocale, hash: targetHash }),
+    }
+  })
+}
+
+const decisions = (
+  pair: Pair,
+  overwriteEdited: boolean,
+): (Assessed & { decision: Decision })[] =>
+  assess(pair).map(item => ({
+    ...item,
+    decision: decide({ source: item.source, target: item.target, overwriteEdited }),
+  }))
+
+export const planTranslation = ({
+  overwriteEdited,
+  sync = {},
+  ...pair
+}: Omit<Pair, 'sync'> & {
+  sync?: SyncState
+  overwriteEdited: boolean
+}): TranslationPlan => {
+  const plan: TranslationPlan = {
+    translate: [],
+    kept: [],
+    targetHashes: {},
+    revisions: {},
+  }
+  for (const item of decisions({ ...pair, sync }, overwriteEdited)) {
+    const { path } = item.value
+    if (item.decision === 'kept') plan.kept.push(path)
+    if (item.decision !== 'translate') continue
+    plan.translate.push(item.value)
+    plan.targetHashes[path] = item.targetHash
+    plan.revisions[path] = revisionOf({
+      field: sync[path],
+      source: item.source,
+      target: item.target,
     })
-    if (decision === 'translate') {
-      plan.translate.push(value)
-      plan.targetHashes[value.path] = targetHash
-    }
-    // An unchanged entry comes from this source locale by definition.
-    if (decision === 'unchanged' && before !== undefined)
-      plan.hashes[value.path] = { ...before, ...stamp }
-    if (decision === 'kept') {
-      plan.kept.push(value.path)
-      plan.hashes[value.path] = { source: sourceHash, output: null, ...stamp }
-    }
   }
   return plan
 }
 
-// Fields changed in `sourceLocale` since they were translated from it. An entry taken
-// from another locale was not translated from this one, so it counts as changed, as
-// `planTranslation` would translate it again; its text there is not read or compared.
-export const countChanged = ({
-  source,
-  hashes,
-  sourceLocale,
-}: {
-  source: TranslatableValue[]
-  hashes: FieldHashes
-  sourceLocale?: string
-}): number =>
-  source.filter(value => {
-    const hash = fingerprintOf(value)
-    if (hash === null) return false
-    const entry = hashes[value.path]
-    return (
-      entry === undefined ||
-      entry.source !== hash ||
-      !isSameSource(sourceLocale, entry.sourceLocale)
-    )
-  }).length
+export type Pending = { changed: number; missing: number; newer: number }
 
-// The source fingerprint cannot detect a field someone emptied in the target. Without this
-// count, the locale would be reported as up to date with the field blank.
-export const countMissing = ({
-  source,
-  target,
-}: {
-  source: TranslatableValue[]
-  target: TranslatableValue[]
-}): number => {
-  const targetByPath = new Map(target.map(value => [value.path, value]))
-  return source.filter(value => {
-    if (fingerprintOf(value) === null) return false
-    const targetValue = targetByPath.get(value.path)
-    return !targetValue || fingerprintOf(targetValue) === null
-  }).length
+// What translating `sourceLocale` into `targetLocale` would do, without overwriting: the
+// same decisions as `planTranslation`, so the counts predict the run. `missing` are the
+// fields it would fill, `changed` the ones it would update, `newer` the ones it would keep.
+export const countPending = (pair: Pair): Pending => {
+  const pending: Pending = { changed: 0, missing: 0, newer: 0 }
+  for (const { decision, target } of decisions(pair, false)) {
+    if (decision === 'kept') pending.newer += 1
+    if (decision !== 'translate') continue
+    if (target.kind === 'empty') pending.missing += 1
+    else pending.changed += 1
+  }
+  return pending
+}
+
+// Fields whose text in the target is more recent than in the source: a newer revision, or
+// a pending edit over the source's synced text. Two pending edits are a conflict, not one
+// being newer.
+export const newerPaths = (pair: Pair): string[] =>
+  assess(pair)
+    .filter(
+      ({ source, target }) =>
+        source.kind !== 'empty' &&
+        target.kind !== 'empty' &&
+        target.version > source.version,
+    )
+    .map(({ value }) => value.path)
+
+// How far behind the open locale is: the fields some other locale holds a newer text of,
+// and the locale that is newer on most of them. `newer` comes in config order, which
+// settles a tie.
+export const behindOf = (
+  newer: { locale: string; paths: string[] }[],
+): { behind: number; newestLocale: string | null } => {
+  const behind = new Set(newer.flatMap(item => item.paths)).size
+  const newest = newer.reduce<{ locale: string; paths: string[] } | null>(
+    (best, item) => (item.paths.length > (best?.paths.length ?? 0) ? item : best),
+    null,
+  )
+  return { behind, newestLocale: newest?.locale ?? null }
 }

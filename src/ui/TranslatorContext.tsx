@@ -11,6 +11,8 @@ type TranslatorContextValue = {
   t: Translate
   language: string
   labelOf: (code: string) => string
+  // Name of the locale open in the admin, the source of what the drawer translates.
+  openLabel: string
   sourceLabelOf: (item: LocaleStatus) => string
   linkOf: (locale: string) => LocaleLink | null
 }

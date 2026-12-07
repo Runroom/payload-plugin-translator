@@ -7,7 +7,7 @@ import { translatorPlugin, translatorTranslations } from '../src/index.js'
 // Payload resolves per-document permissions against the database; here only the config
 // the plugin returns matters.
 vi.mock('../src/server/docAccess.js', () => ({
-  docPermissions: vi.fn().mockResolvedValue({ read: true, update: true }),
+  docPermissions: vi.fn().mockResolvedValue({ read: true, update: true, fields: true }),
 }))
 
 const baseConfig = (): Config =>
@@ -74,9 +74,9 @@ describe('translatorPlugin', () => {
       })(baseConfig())
       const events = config.collections!.find(collection => collection.slug === 'events')!
 
-      expect(
-        config.collections!.some(collection => collection.slug === 'translation-records'),
-      ).toBe(true)
+      expect(config.collections!.map(collection => collection.slug)).toEqual(
+        expect.arrayContaining(['translation-records', 'translation-sync']),
+      )
       expect(config.jobs?.tasks?.map(task => task.slug)).toContain('translateDocument')
       expect(config.endpoints?.map(endpoint => endpoint.path)).toEqual(
         expect.arrayContaining(['/translator/translate', '/translator/status']),
@@ -262,6 +262,23 @@ describe('translatorPlugin with globals', () => {
     })
 
     expect(() => withGlobals({ footer: {} })(config)).toThrow(/columns/)
+  })
+})
+
+describe('translatorPlugin revisions', () => {
+  it('registers the sync collection, hidden, closed and unique per entity', async () => {
+    const config = await plugin(baseConfig())
+    const sync = config.collections!.find(
+      collection => collection.slug === 'translation-sync',
+    )!
+
+    expect(sync.admin?.hidden).toBe(true)
+    expect(sync.indexes).toEqual([
+      { fields: ['entityType', 'collectionSlug', 'docId'], unique: true },
+    ])
+    for (const operation of ['read', 'create', 'update', 'delete'] as const) {
+      expect((sync.access![operation] as () => boolean)()).toBe(false)
+    }
   })
 })
 

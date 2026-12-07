@@ -124,8 +124,9 @@ describe('package entry points', () => {
 })
 
 describe('root entry', () => {
-  it('exposes the records slug and the task slug for migrations and cron setups', () => {
+  it('exposes the collection slugs and the task slug for migrations and cron setups', () => {
     expect(root.RECORDS_SLUG).toBe('translation-records')
+    expect(root.SYNC_SLUG).toBe('translation-sync')
     expect(root.TRANSLATE_TASK_SLUG).toBe('translateDocument')
   })
 })

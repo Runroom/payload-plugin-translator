@@ -1,10 +1,13 @@
 import type { Payload } from 'payload'
 import { vi } from 'vitest'
 
+import { fingerprint } from '../../../src/core/fingerprint.js'
+import type { FieldSync, SyncState } from '../../../src/core/sync.js'
 import { fakeProvider } from '../../../src/exports/testing.js'
 import { LOCKS_SLUG } from '../../../src/server/lock.js'
 import { RECORDS_SLUG } from '../../../src/server/records.js'
 import type { TranslatorSettings } from '../../../src/server/settings.js'
+import { SYNC_SLUG } from '../../../src/server/sync.js'
 
 /** The token of the lock `input` carries; the fake payloads hold that lock for the job. */
 export const LOCK_TOKEN = 'lock-token'
@@ -74,16 +77,49 @@ export const userOf = (args: {
     ? { id: requester.id, email: 'u1@x' }
     : null
 
+// A text field whose locales hold the given texts, all synced at `rev`.
+export const syncedAt = (rev: number, texts: Record<string, string>): FieldSync => ({
+  rev,
+  locales: Object.fromEntries(
+    Object.entries(texts).map(([locale, text]) => [
+      locale,
+      { hash: fingerprint([text])!, rev },
+    ]),
+  ),
+})
+
+// The entity's document in the sync collection, kept between calls.
+export const syncStore = (
+  initial?: SyncState,
+): {
+  find: () => { docs: object[] }
+  save: (data: object) => void
+  state: () => SyncState | null
+} => {
+  let fields = initial ? structuredClone(initial) : null
+  return {
+    find: () => ({ docs: fields ? [{ id: 's1', fields: structuredClone(fields) }] : [] }),
+    save: data => {
+      fields = structuredClone((data as { fields: SyncState }).fields)
+    },
+    state: () => fields,
+  }
+}
+
 export const fakePayload = ({
   docs,
   record = null,
+  sync,
   lock = heldLock(),
   collections = {
     events: { config: { fields, versions: { drafts: { autosave: false } } } },
   },
 }: {
   docs: Docs
+  // The record of `ca`, unless it names another locale.
   record?: Record<string, unknown> | null
+  // The revisions already stored; without them they are derived from `record`.
+  sync?: SyncState
   // The lock in the database; by default the one the job owns.
   lock?: LockDoc | null
   collections?: Record<string, unknown>
@@ -92,11 +128,14 @@ export const fakePayload = ({
   update: ReturnType<typeof vi.fn>
   records: ReturnType<typeof vi.fn>
   unlock: ReturnType<typeof vi.fn>
+  // The revisions the job stored, `null` when it stored none.
+  synced: () => SyncState | null
 } => {
   const update = vi.fn().mockResolvedValue({})
   const records = vi.fn().mockResolvedValue({})
   const unlock = vi.fn().mockResolvedValue({})
   const state: Docs = { ...docs }
+  const stored = syncStore(sync)
   const payload = {
     collections,
     logger: { error: vi.fn(), warn: vi.fn() },
@@ -109,11 +148,20 @@ export const fakePayload = ({
         userOf(args) ?? structuredClone(state[args.locale]),
     ),
     find: vi.fn(
-      withLock(async () => ({ docs: record ? [{ id: 'r1', ...record }] : [] }), lock),
+      withLock(
+        async (args: { collection: string }) =>
+          args.collection === SYNC_SLUG
+            ? stored.find()
+            : { docs: record ? [{ id: 'r1', targetLocale: 'ca', ...record }] : [] },
+        lock,
+      ),
     ),
-    create: records,
+    create: vi.fn(async (args: { collection: string; data: object }) =>
+      args.collection === SYNC_SLUG ? stored.save(args.data) : records(args),
+    ),
     update: vi.fn(
       withLock(async (args: { collection: string; locale: string; data: object }) => {
+        if (args.collection === SYNC_SLUG) return stored.save(args.data)
         if (args.collection === RECORDS_SLUG) return records(args)
         await update(args)
         state[args.locale] = { ...state[args.locale], ...args.data }
@@ -121,7 +169,7 @@ export const fakePayload = ({
       }, lock),
     ),
   } as unknown as Payload
-  return { payload, update, records, unlock }
+  return { payload, update, records, unlock, synced: stored.state }
 }
 
 // A concurrent save that reverts `locale` once the job has read back its own write: the
@@ -202,13 +250,19 @@ export const failingFor = (locale: string, error: Error): TranslatorSettings => 
 // Keeps documents and records between runs so the job retry can be simulated.
 export const statefulPayload = (
   docs: Docs,
-): { payload: Payload; update: ReturnType<typeof vi.fn> } => {
+): {
+  payload: Payload
+  update: ReturnType<typeof vi.fn>
+  synced: () => SyncState | null
+} => {
   const saved: SavedRecord[] = []
+  const stored = syncStore()
   const localeOf = (where: { and: Record<string, { equals: string }>[] }): string =>
     where.and.find(item => 'targetLocale' in item)!.targetLocale!.equals
   const update = vi.fn(
     withLock(
       async (args: { collection: string; id: string; locale: string; data: object }) => {
+        if (args.collection === SYNC_SLUG) return stored.save(args.data)
         if (args.collection !== RECORDS_SLUG) {
           docs[args.locale] = { ...docs[args.locale], ...args.data }
           return { ...docs[args.locale] }
@@ -233,15 +287,30 @@ export const statefulPayload = (
     ),
     find: vi.fn(
       withLock(
-        async ({ where }: { where: { and: Record<string, { equals: string }>[] } }) => ({
-          docs: saved.filter(item => item.targetLocale === localeOf(where)),
-        }),
+        async ({
+          collection,
+          where,
+        }: {
+          collection: string
+          where: { and: Record<string, { equals: string }>[] }
+        }) => {
+          if (collection === SYNC_SLUG) return stored.find()
+          const one = where.and.some(item => 'targetLocale' in item)
+          return {
+            docs: one
+              ? saved.filter(item => item.targetLocale === localeOf(where))
+              : saved,
+          }
+        },
       ),
     ),
-    create: vi.fn(async ({ data }: { data: SavedRecord }) => {
-      saved.push({ ...data, id: `r-${data.targetLocale}` })
-    }),
+    create: vi.fn(
+      async ({ collection, data }: { collection: string; data: SavedRecord }) => {
+        if (collection === SYNC_SLUG) return stored.save(data)
+        saved.push({ ...data, id: `r-${data.targetLocale}` })
+      },
+    ),
     update,
   } as unknown as Payload
-  return { payload, update }
+  return { payload, update, synced: stored.state }
 }

@@ -17,6 +17,7 @@ import {
   allTargets,
   failingFor,
   statefulPayload,
+  syncedAt,
 } from './helpers.js'
 
 // The job checks the requester's document access through Payload, which reads the
@@ -198,8 +199,10 @@ describe('runTranslation from a locale other than the default', () => {
     })
   })
 
-  it('overwrites the Spanish text when asked to, and remembers it came from Catalan', async () => {
-    const { payload, update, records } = fakePayload({ docs: { ...threeLocales } })
+  it('overwrites the Spanish text when asked to, in sync with Catalan from then on', async () => {
+    const { payload, update, records, synced } = fakePayload({
+      docs: { ...threeLocales },
+    })
 
     await runTranslation({
       isLastAttempt: true,
@@ -215,9 +218,10 @@ describe('runTranslation from a locale other than the default', () => {
     expect(lastRecord(records, 'es')).toMatchObject({
       status: 'done',
       sourceLocale: 'ca',
-      fields: {
-        title: { source: fingerprint(['Curs']), output: fingerprint(['[es] Curs']) },
-      },
+    })
+    // One revision for the whole job: the second target does not leave the first behind.
+    expect(synced()).toEqual({
+      title: syncedAt(1, { ca: 'Curs', es: '[es] Curs', en: '[en] Curs' }),
     })
   })
 

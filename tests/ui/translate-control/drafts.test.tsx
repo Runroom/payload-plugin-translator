@@ -43,7 +43,7 @@ describe('TranslateControl: globals and content without drafts', () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
     expect(String(fetchMock.mock.calls[0]![0])).toBe(
-      '/api/translator/status?global=footer',
+      '/api/translator/status?global=footer&locale=es',
     )
     const body = postBody(fetchMock.mock.calls[2])
     expect(body).toMatchObject({ global: 'footer', targetLocales: ['ca', 'en'] })
@@ -288,18 +288,23 @@ describe('TranslateControl: drafts in a target locale', () => {
 
   it('lets the stale notice win over the unpublished one', async () => {
     documentInfo.unpublishedVersionCount = 1
-    renderCa({ stale: true, changed: 1 })
+    renderCa({ behind: 1, newestLocale: 'es' })
 
     expect(await screen.findByText('translator:staleShort')).toBeTruthy()
     expect(screen.queryByText('translator:unpublishedShort')).toBeNull()
   })
 
-  it('tells the target locale that some fields were left empty', async () => {
-    renderCa({ stale: true, missing: 1 })
+  it('tells the open locale how many fields are more recent, and where', async () => {
+    renderCa({ behind: 2, newestLocale: 'en' })
 
-    expect(await screen.findByText('translator:staleShort')).toBeTruthy()
-    expect(screen.getByText(/translator:missingNotice/)).toBeTruthy()
-    expect(screen.queryByText(/translator:staleNotice/)).toBeNull()
+    expect(
+      await screen.findByText('translator:behindNotice{"count":2,"locale":"English"}'),
+    ).toBeTruthy()
+    expect(
+      screen
+        .getByRole('link', { name: 'translator:goToSource{"source":"English"}' })
+        .getAttribute('href'),
+    ).toBe('?locale=en')
   })
 
   it('says nothing about drafts for content without them', async () => {

@@ -107,9 +107,12 @@ const useSequence = (): (() => () => boolean) => {
 export const useTranslatorStatus = ({
   apiBase,
   target,
+  locale,
 }: {
   apiBase: string
   target: EntityQuery | null
+  // The locale open in the admin, which the server measures every row against.
+  locale: string
 }): {
   status: StatusResponse | null
   refresh: () => Promise<void>
@@ -120,14 +123,16 @@ export const useTranslatorStatus = ({
 } => {
   const { status, seen, apply, queueLocales, resetSeen } = useStatusState()
   const next = useSequence()
-  const url = target ? `${apiBase}${STATUS_PATH}?${new URLSearchParams(target)}` : null
+  const entity = target ? `${apiBase}${STATUS_PATH}?${new URLSearchParams(target)}` : null
+  const url = entity ? `${entity}&${new URLSearchParams({ locale })}` : null
 
   const queuedAt = useRef(0)
   // On another document, what was seen running on the previous one no longer applies.
+  // Another locale of the same document is still the same batch.
   useEffect(() => {
     resetSeen()
     queuedAt.current = 0
-  }, [url, resetSeen])
+  }, [entity, resetSeen])
 
   // Failures are ignored because polling the queued locales goes on and brings the real
   // status. A response requested before the last `markQueued` predates the queued records

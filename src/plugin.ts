@@ -8,13 +8,14 @@ import { resolveSettings } from './plugin/settings.js'
 import { translatorEndpoints } from './server/endpoints.js'
 import { locksCollection } from './server/lock.js'
 import { recordsCollection } from './server/records.js'
+import { syncCollection } from './server/sync.js'
 import { translateTask } from './server/task.js'
 
 /**
  * Adds AI translation of localized fields to the configured collections and globals: a
  * "Translate" control in the admin, the `/api/translator/*` endpoints, the
- * `translation-records` and `translation-locks` collections and the `translateDocument`
- * job task.
+ * `translation-records`, `translation-sync` and `translation-locks` collections and the
+ * `translateDocument` job task.
  *
  * @example
  * ```ts
@@ -46,6 +47,7 @@ export const translatorPlugin =
             : collection,
         ),
         recordsCollection(),
+        syncCollection(),
         locksCollection(),
       ],
       globals: (config.globals ?? []).map(global =>

@@ -6,20 +6,23 @@ export const es = {
     options: 'Opciones',
     overwriteEdited: 'Sobrescribir también los textos editados a mano',
     overwriteEditedHint:
-      'Vuelve a traducir desde este idioma también los textos que alguien corrigió a mano o que vinieron de una importación; se perderán esas correcciones.',
+      'Traduce desde este idioma también los campos con cambios propios en los idiomas marcados (correcciones a mano, importaciones o versiones más recientes). Se perderán esos cambios.',
     submit: 'Traducir',
     stateNone: 'Sin traducir',
-    stateSource: 'Idioma de origen',
     stateUpToDate: 'Al día',
     stateStale: 'Desactualizada',
+    stateNewer: 'Más reciente',
     stateQueued: 'En cola',
     stateRunning: 'Traduciendo…',
     stateDraftReady: 'Borrador listo',
     statePublished: 'Publicada',
     stateFailed: 'Error',
     translatedFrom: 'traducida desde {{source}} {{when}}',
-    keptCount_one: '{{count}} texto editado a mano conservado',
-    keptCount_other: '{{count}} textos editados a mano conservados',
+    originalText: 'texto original',
+    newerCount_one:
+      '{{count}} campo tiene cambios propios que no están en {{source}}: se conservará',
+    newerCount_other:
+      '{{count}} campos tienen cambios propios que no están en {{source}}: se conservarán',
     changedCount_one:
       '{{count}} campo ha cambiado en {{source}} desde la última traducción',
     changedCount_other:
@@ -34,8 +37,8 @@ export const es = {
     inProgress: 'Traduciendo…',
     done: 'Traducción lista. Revisa los borradores antes de publicar.',
     doneLive: 'Traducción lista y publicada.',
-    kept_one: '{{count}} texto editado a mano no se ha tocado.',
-    kept_other: '{{count}} textos editados a mano no se han tocado.',
+    kept_one: '{{count}} campo con cambios propios no se ha tocado.',
+    kept_other: '{{count}} campos con cambios propios no se han tocado.',
     failed: 'La traducción ha fallado: {{error}}',
     failedNoReason: 'La traducción ha fallado.',
     busy: 'Ya hay una traducción en curso para este documento.',
@@ -48,9 +51,10 @@ export const es = {
       'No se ha podido comprobar el estado de la traducción. Pulsa Reintentar para volver a consultarlo.',
     statusUnavailableShort: 'Estado desconocido',
     review: 'Revisar',
-    staleNotice: 'El texto en {{source}} ha cambiado desde la última traducción.',
-    missingNotice:
-      'Hay campos vacíos en este idioma. Vuelve a traducir desde {{source}} para rellenarlos.',
+    behindNotice_one:
+      '{{count}} campo es más reciente en {{locale}}. Para llevarlo a los demás idiomas, traduce desde {{locale}}.',
+    behindNotice_other:
+      '{{count}} campos son más recientes en {{locale}}. Para llevarlos a los demás idiomas, traduce desde {{locale}}.',
     goToSource: 'Ir a {{source}}',
     finished: 'Traducción terminada.',
     translatingThisLocale:

@@ -5,6 +5,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { useId, useLayoutEffect, useRef } from 'react'
 
 import type { LocaleStatus } from '../shared/api.js'
+import { isPendingState } from '../shared/api.js'
 import type { Tone } from './Notice.js'
 import { Spinner } from './Notice.js'
 import { useTranslator } from './TranslatorContext.js'
@@ -14,9 +15,9 @@ import { formatRelative } from './relativeTime.js'
 
 type RowState =
   | 'none'
-  | 'source'
   | 'upToDate'
   | 'stale'
+  | 'newer'
   | 'queued'
   | 'running'
   | 'draftReady'
@@ -25,9 +26,9 @@ type RowState =
 
 const STATES: Record<RowState, { key: TranslatorKey; tone: Tone }> = {
   none: { key: 'translator:stateNone', tone: 'neutral' },
-  source: { key: 'translator:stateSource', tone: 'neutral' },
   upToDate: { key: 'translator:stateUpToDate', tone: 'success' },
   stale: { key: 'translator:stateStale', tone: 'warning' },
+  newer: { key: 'translator:stateNewer', tone: 'info' },
   queued: { key: 'translator:stateQueued', tone: 'info' },
   running: { key: 'translator:stateRunning', tone: 'info' },
   draftReady: { key: 'translator:stateDraftReady', tone: 'success' },
@@ -37,6 +38,15 @@ const STATES: Record<RowState, { key: TranslatorKey; tone: Tone }> = {
 
 const isFreshlyDone = (state: RowState): boolean =>
   state === 'draftReady' || state === 'published'
+
+// A locale nobody translated into or from, with nothing a translation would update or
+// keep: whatever is pending there is only empty fields.
+const isUntranslated = (item: LocaleStatus): boolean =>
+  item.state === 'none' && item.changed === 0 && item.newer === 0
+
+/** Out of date against the open locale, and already translated at some point. */
+export const isOutOfDate = (item: LocaleStatus): boolean =>
+  item.stale && !isUntranslated(item)
 
 // Only locales translated during this visit get "Review", and their pill says where the
 // translation ended up: a draft pending publication, or already published when the entity
@@ -50,20 +60,21 @@ const rowState = ({
   translated: string[]
   writesLive: boolean
 }): RowState => {
-  if (item.state !== 'done') return item.state
+  if (item.state === 'failed' || isPendingState(item.state)) return item.state as RowState
+  if (isUntranslated(item)) return 'none'
   if (item.stale) return 'stale'
-  if (!translated.includes(item.locale)) return 'upToDate'
-  return writesLive ? 'published' : 'draftReady'
+  if (item.state === 'done' && translated.includes(item.locale))
+    return writesLive ? 'published' : 'draftReady'
+  return item.newer > 0 ? 'newer' : 'upToDate'
 }
-
-export const isUpToDate = (item: LocaleStatus): boolean =>
-  item.state === 'done' && !item.stale
 
 type RowProps = {
   item: LocaleStatus
   label: string
-  // Name of the locale this one was translated from; its state is measured against it.
+  // Name of the locale this one was last translated from.
   sourceLabel: string
+  // Name of the locale open in the admin, which the counts are measured against.
+  openLabel: string
   state: RowState
   selected: boolean
   onToggle: () => void
@@ -72,27 +83,36 @@ type RowProps = {
   busy: boolean
 }
 
-const rowDetails = (
-  { item, sourceLabel, state }: RowProps,
+const provenance = (
+  { item, sourceLabel }: RowProps,
   { t, language }: { t: Translate; language: string },
+): string | null => {
+  if (item.translatedAt) {
+    const when = formatRelative({ date: item.translatedAt, now: Date.now(), language })
+    return t('translator:translatedFrom', { source: sourceLabel, when })
+  }
+  return item.state === 'source' ? t('translator:originalText') : null
+}
+
+const rowDetails = (
+  props: RowProps,
+  context: { t: Translate; language: string },
 ): string[] => {
-  const when = item.translatedAt
-    ? formatRelative({ date: item.translatedAt, now: Date.now(), language })
-    : null
+  const { item, openLabel, state } = props
+  const { t } = context
   const failure = state === 'failed' ? failedMessage(item.error) : null
   return [
     failure ? t(failure.key, failure.vars) : null,
     state === 'stale' && item.changed > 0
-      ? t('translator:changedCount', {
-          count: item.changed,
-          source: sourceLabel,
-        })
+      ? t('translator:changedCount', { count: item.changed, source: openLabel })
       : null,
     state === 'stale' && item.missing > 0
       ? t('translator:missingCount', { count: item.missing })
       : null,
-    when ? t('translator:translatedFrom', { source: sourceLabel, when }) : null,
-    item.kept > 0 ? t('translator:keptCount', { count: item.kept }) : null,
+    item.newer > 0
+      ? t('translator:newerCount', { count: item.newer, source: openLabel })
+      : null,
+    provenance(props, context),
   ].filter((text): text is string => text !== null)
 }
 
@@ -268,7 +288,7 @@ export const LocaleStates = ({
   retryDescribedBy: string
   writesLive: boolean
 }): ReactElement => {
-  const { t, labelOf, sourceLabelOf } = useTranslator()
+  const { t, labelOf, sourceLabelOf, openLabel } = useTranslator()
   const errorId = useId()
   return (
     <fieldset
@@ -285,6 +305,7 @@ export const LocaleStates = ({
             item={item}
             label={labelOf(item.locale)}
             sourceLabel={sourceLabelOf(item)}
+            openLabel={openLabel}
             state={rowState({ item, translated, writesLive })}
             selected={selected.includes(item.locale)}
             onToggle={() => onToggle(item.locale)}

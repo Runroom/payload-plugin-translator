@@ -27,21 +27,24 @@ vi.mock('../../../src/ui/reloadPage.js', async () => ({
   reloadPage: (await import('./helpers.js')).reloadPage,
 }))
 
+// The open locale, translated from Spanish, which has been edited since.
+const behindEn = { ...staleEn, stale: false, changed: 0, behind: 1, newestLocale: 'es' }
+
 describe('TranslateControl: in a locale translated from another one', () => {
-  it('shows the stale notice linking to the language it was translated from, next to the button', async () => {
+  it('shows the stale notice linking to the language that is more recent, next to the button', async () => {
     locale.code = 'en'
     vi.stubGlobal(
       'fetch',
       vi
         .fn()
         .mockResolvedValue(
-          respond(status([row({ locale: 'ca' }), { ...staleEn, sourceLocale: 'ca' }])),
+          respond(status([row({ locale: 'ca' }), { ...behindEn, newestLocale: 'ca' }])),
         ),
     )
     render(<TranslateControl />)
 
     expect(
-      await screen.findByText('translator:staleNotice{"source":"Català"}'),
+      await screen.findByText('translator:behindNotice{"count":1,"locale":"Català"}'),
     ).toBeTruthy()
     expect(screen.getByText('translator:staleShort').getAttribute('aria-hidden')).toBe(
       'true',
@@ -101,7 +104,7 @@ describe('TranslateControl: in a locale translated from another one', () => {
     })
   })
 
-  it('tells each language which one it was translated from', async () => {
+  it('measures each language against the open one and tells which one it was translated from', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse('2026-10-05T12:00:00Z') })
     locale.code = 'en'
     vi.stubGlobal(
@@ -142,7 +145,7 @@ describe('TranslateControl: in a locale translated from another one', () => {
       .getByRole('checkbox', { name: 'Català' })
       .closest('li')!
     expect(catalanRow.textContent).toContain(
-      'translator:changedCount{"count":2,"source":"Español"}',
+      'translator:changedCount{"count":2,"source":"English"}',
     )
     expect(catalanRow.textContent).toContain(
       'translator:translatedFrom{"source":"Español","when":"hace 1 hora"}',
@@ -301,7 +304,7 @@ describe('TranslateControl: in a nested document drawer', () => {
     documentInfo.id = undefined
     documentInfo.collectionSlug = undefined
     documentInfo.globalSlug = 'footer'
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(status([staleEn]))))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(status([behindEn]))))
     render(<TranslateControl />)
 
     const link = await screen.findByRole('link', { name: /translator:goToSource/ })
@@ -312,7 +315,7 @@ describe('TranslateControl: in a nested document drawer', () => {
 
   it('keeps the links on the page itself outside a nested drawer', async () => {
     locale.code = 'en'
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(status([staleEn]))))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(status([behindEn]))))
     render(<TranslateControl />)
 
     const link = await screen.findByRole('link', { name: /translator:goToSource/ })

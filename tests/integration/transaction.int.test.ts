@@ -8,8 +8,17 @@ import type { Harness } from './helpers.js'
 // the dynamic imports (this file runs in its own worker, so nothing else sees the flag).
 process.env.PAYLOAD_SQLITE_TRANSACTIONS = '1'
 const { provider } = await import('../../dev/payload.config.js')
-const { boot, drainQueue, findLock, findRecord, listJobs, queueOnly, runJob, shutdown } =
-  await import('./helpers.js')
+const {
+  boot,
+  drainQueue,
+  findLock,
+  findRecord,
+  findSync,
+  listJobs,
+  queueOnly,
+  runJob,
+  shutdown,
+} = await import('./helpers.js')
 
 type Update = Harness['payload']['update']
 
@@ -99,10 +108,9 @@ describe('the document write and its record inside one transaction', () => {
     expect(await readDraftTitle(id, 'es')).toBe('[es] Atomic')
     const record = await findRecord(harness, { docId: id, targetLocale: 'es' })
     expect(record).toMatchObject({ status: 'done', error: null, kept: [] })
-    expect(record?.fields?.title).toEqual({
-      source: expect.any(String),
-      output: expect.any(String),
-      sourceLocale: 'en',
+    expect((await findSync(harness, id))?.title?.locales.es).toEqual({
+      hash: expect.any(String),
+      rev: 1,
     })
     // Nothing of the rolled-back attempt survived, so the retry translated the text again
     // instead of keeping it as a hand edit.
@@ -169,13 +177,15 @@ describe('the document write and its record inside one transaction', () => {
       await runJob(harness, job!.id)
 
       expect(landed).toBe(true)
-      // The committed `done` record was corrected: the title no longer counts as ours.
+      // The committed revisions were corrected: the title no longer counts as ours.
       const record = await findRecord(harness, { docId: id, targetLocale: 'es' })
       expect(record).toMatchObject({
         status: 'queued',
         error: expect.stringContaining('concurrent edit'),
       })
-      expect(record?.fields).toEqual({})
+      expect((await findSync(harness, id))?.title?.locales).toEqual({
+        en: { hash: expect.any(String), rev: 1 },
+      })
       expect(await findLock(harness, ref)).toBeDefined()
 
       await payload.update({

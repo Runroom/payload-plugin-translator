@@ -10,7 +10,7 @@ import {
   LockLostError,
   PreviousFailure,
 } from './errors.js'
-import type { LocaleRun, Outcome, Previous, TranslationJobInput } from './localeRun.js'
+import type { LocaleRun, Outcome, TranslationJobInput } from './localeRun.js'
 import { assertLock, execute, LOCK_LOST, recordStamp } from './localeRun.js'
 import { refreshLock, releaseLock } from './lock.js'
 import type { RecordKey, TranslationRecord } from './records.js'
@@ -61,14 +61,13 @@ const saveFailure = async ({
 const saveDone = async (
   { payload, input, sourceLocale }: Pick<LocaleRun, 'payload' | 'input' | 'sourceLocale'>,
   key: RecordKey,
-  { hashes, kept, translated }: Outcome,
+  { kept, translated }: Outcome,
   transactionID: TransactionID | undefined,
 ): Promise<void> => {
   await saveRecord(payload, {
     key,
     data: {
       status: 'done',
-      fields: hashes,
       kept,
       error: null,
       sourceLocale,
@@ -103,20 +102,6 @@ const recordFailure = async (
     status: willRetry ? 'queued' : 'failed',
   })
   return error
-}
-
-// A record without `sourceLocale` was translated from the default locale. An entry
-// without its own locale comes from the record's: it is stamped here so that it keeps
-// that provenance once the record names the locale of this run.
-const previousOf = (payload: Payload, record: TranslationRecord | null): Previous => {
-  const sourceLocale = record?.sourceLocale ?? defaultLocaleOf(payload)
-  const fields = Object.fromEntries(
-    Object.entries(record?.fields ?? {}).map(([path, entry]) => [
-      path,
-      { sourceLocale, ...entry },
-    ]),
-  )
-  return { fields, sourceLocale }
 }
 
 // The requester's access is checked again on every attempt, in the locales the job reads
@@ -165,7 +150,7 @@ const translateLocale = async ({
       data: { status: 'running', error: null, ...recordStamp(input) },
     })
     // The failure record below is written after the transaction was rolled back.
-    await execute({ ...run, permissions }, previousOf(payload, record), (outcome, tx) =>
+    await execute({ ...run, permissions }, (outcome, tx) =>
       saveDone(run, key, outcome, tx),
     )
     return null
@@ -204,7 +189,7 @@ const cancelAll = async ({
 }
 
 // A job retry goes through every locale again, but the finished ones come out unchanged
-// thanks to their fingerprints, so no provider call or write is repeated.
+// thanks to their revisions, so no provider call or write is repeated.
 const throwFailures = (errors: unknown[]): void => {
   if (errors.length === 0) return
   const retryable = errors.find(error => !isUnrecoverable(error))

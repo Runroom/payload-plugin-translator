@@ -175,24 +175,35 @@ export type LocaleFixture = {
   stale: boolean
   changed: number
   missing: number
+  newer: number
+  behind: number
+  newestLocale: string | null
   error: string | null
   translatedAt: string | null
   kept: number
 }
 
+// Like the server: a locale nobody translated lacks the text of the open one, so it is
+// stale by its empty fields unless the fixture says otherwise.
 export const row = (
   overrides: Partial<LocaleFixture> & { locale: string },
-): LocaleFixture => ({
-  state: 'none',
-  sourceLocale: null,
-  stale: false,
-  changed: 0,
-  missing: 0,
-  error: null,
-  translatedAt: null,
-  kept: 0,
-  ...overrides,
-})
+): LocaleFixture => {
+  const untranslated = (overrides.state ?? 'none') === 'none'
+  return {
+    state: 'none',
+    sourceLocale: null,
+    stale: untranslated,
+    changed: 0,
+    missing: untranslated ? 1 : 0,
+    newer: 0,
+    behind: 0,
+    newestLocale: null,
+    error: null,
+    translatedAt: null,
+    kept: 0,
+    ...overrides,
+  }
+}
 
 // Like the server: one item per locale of the entity, the open one included (if the
 // fixture does not bring it, it is added untranslated).

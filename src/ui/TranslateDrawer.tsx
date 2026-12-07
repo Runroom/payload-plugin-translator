@@ -4,10 +4,12 @@ import { Button, Drawer, useModal, XIcon } from '@payloadcms/ui'
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 
-import type { StatusResponse } from '../shared/api.js'
-import { isUpToDate, LocaleStates } from './LocaleStates.js'
+import type { LocaleStatus, StatusResponse } from '../shared/api.js'
+import { isPendingState } from '../shared/api.js'
+import { LocaleStates } from './LocaleStates.js'
 import { MessageList } from './MessageList.js'
 import { Notice } from './Notice.js'
+import { SourceLink } from './TargetNotice.js'
 import { TranslateOptions } from './TranslateOptions.js'
 import { useTranslator } from './TranslatorContext.js'
 import type { Message } from './messages.js'
@@ -18,6 +20,8 @@ type DrawerProps = {
   slug: string
   title: string
   status: StatusResponse
+  // The open locale's own row, which is not among the drawer's targets.
+  current: LocaleStatus
   translated: string[]
   busy: boolean
   notice: ReactNode
@@ -108,10 +112,30 @@ const SubmitFooter = ({
   )
 }
 
+// Translating from the open locale leaves alone what is newer elsewhere, so the drawer
+// says which locale to translate from to carry it over.
+const BehindNotice = ({ current }: Pick<DrawerProps, 'current'>): ReactElement | null => {
+  const { t, labelOf } = useTranslator()
+  if (current.behind === 0 || !current.newestLocale) return null
+  return (
+    <Notice
+      tone="warning"
+      icon="warning"
+      action={<SourceLink locale={current.newestLocale} />}
+    >
+      {t('translator:behindNotice', {
+        count: current.behind,
+        locale: labelOf(current.newestLocale),
+      })}
+    </Notice>
+  )
+}
+
 // Mounted only while the drawer is open, so the selection and options start fresh every
 // time and the status is fetched again in case the source changed without a reload.
 const DrawerBody = ({
   status,
+  current,
   translated,
   busy,
   notice,
@@ -128,12 +152,13 @@ const DrawerBody = ({
     void refresh()
   }, [refresh])
 
-  // The locale others were translated from is not ticked by default: translating into it
-  // would overwrite the original text. It can still be ticked by hand.
+  // Ticked by default: the locales a translation from the open one would update. The
+  // locale others were translated from is one more: only the fields edited here since
+  // reach it. A locale in progress or failed has no staleness measured and stays ticked.
   const chosen =
     selected ??
     status.locales
-      .filter(item => !isUpToDate(item) && item.state !== 'source')
+      .filter(item => item.stale || item.state === 'failed' || isPendingState(item.state))
       .map(item => item.locale)
   const translate = async (targetLocales: string[]): Promise<void> => {
     if (await send({ targetLocales, options })) setSelected(null)
@@ -154,6 +179,7 @@ const DrawerBody = ({
           {t('translator:draftNotice')}
         </Notice>
       )}
+      <BehindNotice current={current} />
       <LocaleStates
         locales={status.locales}
         selected={chosen}

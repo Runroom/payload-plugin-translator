@@ -9,6 +9,7 @@ import {
   boot,
   callEndpoint,
   findRecord,
+  findSync,
   localeStatus,
   QUEUE,
   shutdown,
@@ -170,11 +171,7 @@ describe('translating as the requester under access rules', () => {
       error: null,
       kept: [`items.${locked.id}.text`],
     })
-    expect(record?.fields?.[`items.${locked.id}.text`]).toEqual({
-      source: expect.any(String),
-      output: null,
-      sourceLocale: 'en',
-    })
+    expect(await findSync(harness, id)).not.toHaveProperty(`items.${locked.id}.text`)
   })
 
   it('translates a row again once it is unlocked, and reports it stale while it is locked', async () => {
@@ -206,10 +203,10 @@ describe('translating as the requester under access rules', () => {
     ).toMatchObject({ state: 'done', stale: false, changed: 0, kept: 0 })
   })
 
-  // `en` and `fr` hold the same text. A row translated from `en`, then refused while
-  // locked during a run from `fr`, keeps its `en` fingerprints while the record now says
-  // `fr`: once unlocked, the next run from `fr` must still translate it.
-  it('translates again, once unlocked, a refused row whose fingerprints came from another source locale', async () => {
+  // `en` and `fr` hold the same text, `fr` typed by hand. A row translated from `en`, then
+  // refused while locked during a run from `fr`, keeps the revision it had while the
+  // record now says `fr`: once unlocked, the next run from `fr` must still translate it.
+  it('translates again, once unlocked, a refused row another source locale had translated', async () => {
     const id = await createDoc({ title: 'Twin', items: [{ text: 'Same' }] })
     const [row] = (await readDraft(id, 'en')).items as Items
     if (!row) throw new Error('The row was not created')
@@ -230,9 +227,9 @@ describe('translating as the requester under access rules', () => {
 
     await translateAndWait(harness, { ...fromFrench, sourceLocale: 'en' })
     expect((await readDraft(id, 'es')).items).toMatchObject([{ text: '[es] Same' }])
-    expect(
-      (await findRecord(harness, { docId: id, targetLocale: 'es' }))?.fields,
-    ).toMatchObject({ [path]: { sourceLocale: 'en' } })
+    const esRevision = async (): Promise<number | undefined> =>
+      (await findSync(harness, id))?.[path]?.locales.es?.rev
+    expect(await esRevision()).toBe(1)
 
     await setRows(id, [{ ...row, text: 'Same', locked: true }])
     // An output that differs from the one the row holds, so the refusal shows: a refused
@@ -242,7 +239,7 @@ describe('translating as the requester under access rules', () => {
     expect((await readDraft(id, 'es')).items).toMatchObject([{ text: '[es] Same' }])
     const refused = await findRecord(harness, { docId: id, targetLocale: 'es' })
     expect(refused).toMatchObject({ status: 'done', sourceLocale: 'fr', kept: [path] })
-    expect(refused?.fields?.[path]).toMatchObject({ sourceLocale: 'en' })
+    expect(await esRevision()).toBe(1)
 
     await setRows(id, [{ ...row, text: 'Same', locked: false }])
     sent.mockClear()
@@ -251,7 +248,10 @@ describe('translating as the requester under access rules', () => {
     expect(sentTexts()).toEqual(['Same'])
     const record = await findRecord(harness, { docId: id, targetLocale: 'es' })
     expect(record).toMatchObject({ status: 'done', sourceLocale: 'fr', kept: [] })
-    expect(record?.fields?.[path]).toMatchObject({ sourceLocale: 'fr' })
+    expect((await findSync(harness, id))?.[path]).toMatchObject({
+      rev: 2,
+      locales: { en: { rev: 1 }, fr: { rev: 2 }, es: { rev: 2 } },
+    })
   })
 
   it('reports a locale the requester cannot read without comparison data', async () => {
@@ -335,10 +335,9 @@ describe('translating as the requester under access rules', () => {
     await translateAndWait(harness, body)
     const record = await findRecord(harness, { docId: id, targetLocale: 'es' })
     expect(record).toMatchObject({ status: 'done', error: null, kept: [] })
-    expect(record?.fields?.summary).toEqual({
-      source: expect.any(String),
-      output: expect.any(String),
-      sourceLocale: 'en',
+    expect((await findSync(harness, id))?.summary?.locales.es).toEqual({
+      hash: expect.any(String),
+      rev: 1,
     })
     const reply = await status(harness, { collection: 'guarded', id })
     expect(localeStatus(reply, 'es')).toMatchObject({

@@ -4,7 +4,8 @@ export const TRANSLATE_PATH = '/translator/translate'
 export const STATUS_PATH = '/translator/status'
 
 // Identifies the edited entity in the translate body and in the status query string: a
-// global by its slug, a document by collection and id.
+// global by its slug, a document by collection and id. The status query also takes
+// `locale`, the locale open in the admin.
 export type EntityQuery = { global: string } | { collection: string; id: string }
 
 export type TranslateOptions = { overwriteEdited: boolean }
@@ -29,7 +30,11 @@ export type TranslatorErrorBody = {
 
 export type TranslateQueuedBody = { queued: string[] }
 
-/** The translation state of one target locale, as reported by `GET /status`. */
+/**
+ * The translation state of one locale, as reported by `GET /status`. The counts are
+ * measured against the locale the request names (`locale`, the one open in the admin):
+ * they tell what translating from it into this one would do.
+ */
 export type LocaleStatus = {
   locale: string
   /**
@@ -40,16 +45,31 @@ export type LocaleStatus = {
   state: 'none' | 'source' | 'queued' | 'running' | 'done' | 'failed'
   /** Locale it was last translated from; `null` without a record. */
   sourceLocale: string | null
-  /** `changed > 0 || missing > 0`, only measured when `state` is `done`. */
+  /**
+   * `changed > 0 || missing > 0`. Not measured (`false`) while the locale is queued,
+   * running or failed, for the open locale itself, or without read access to both.
+   */
   stale: boolean
-  /** Fields changed in the source since the last translation. */
+  /** Fields a translation from the open locale would update: this locale is behind. */
   changed: number
-  /** Fields with text in the source that are empty in this locale. */
+  /** Fields with text in the open locale that are empty in this one. */
   missing: number
+  /**
+   * Fields a translation from the open locale would keep: this locale was edited by
+   * hand there, or holds a more recent revision than the open locale.
+   */
+  newer: number
+  /**
+   * Only for the open locale's own row: fields some other locale holds a more recent
+   * text of. `0` in every other row.
+   */
+  behind: number
+  /** The locale that is more recent on most of the `behind` fields; `null` when none. */
+  newestLocale: string | null
   error: string | null
   /** Last time the job actually wrote something. */
   translatedAt: string | null
-  /** Texts left untouched because they were edited by hand. */
+  /** Texts the last run left untouched because they were the locale's own. */
   kept: number
 }
 
