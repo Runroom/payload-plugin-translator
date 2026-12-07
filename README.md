@@ -2,7 +2,9 @@
 
 A [Payload CMS](https://payloadcms.com) plugin that translates the localized fields of
 collections and globals with AI, from the locale open in the admin into the entity's other
-locales, without overwriting text someone edited by hand.
+locales, without overwriting text someone edited by hand. It keeps a revision per field,
+so editing one field in any language and translating again updates only that field in the
+others.
 
 - Entities **with drafts** (`versions.drafts`) receive the translation as a draft: an
   editor reviews it and publishes it with Payload's own Publish button.
@@ -94,6 +96,8 @@ After adding the plugin:
    - the `translation-records` collection (one record per entity and target locale, with a
      unique index on `entityType` + `collectionSlug` + `docId` + `targetLocale`, and a
      `lockToken` text field);
+   - the `translation-sync` collection (the field revisions of each entity, one document
+     per entity, with a unique index on `entityType` + `collectionSlug` + `docId`);
    - the `translation-locks` collection (one lock per entity while a translation is queued
      or running, with a unique index on `entityType` + `collectionSlug` + `docId`);
    - the `translateDocument` job task (with its input schema).
@@ -107,6 +111,12 @@ After adding the plugin:
    `translation_locks_id` column and fails
    (`column payload_locked_documents__rels.translation_locks_id does not exist` on
    Postgres).
+
+   **A version that adds a collection needs a migration too.** `translation-sync` arrived
+   after 0.2.0: when you upgrade past it, create and run a migration again, or the same
+   login loop appears (this time over `translation_sync_id`). No data has to be moved:
+   documents translated before keep working from the fingerprints their records hold (see
+   [Revisions](#revisions)).
 
 3. Make sure the jobs run (see [Requirements](#requirements)).
 
@@ -134,7 +144,7 @@ single tab it excludes every field inside it.
 
 - `@runroom/payload-plugin-translator`: `translatorPlugin`, `translatorTranslations`,
   `ProviderError`, `isTranslatorWrite`, `TRANSLATOR_WRITE_CONTEXT`, `RECORDS_SLUG`,
-  `TRANSLATE_TASK_SLUG`, and the types `TranslatorPluginOptions`,
+  `SYNC_SLUG`, `TRANSLATE_TASK_SLUG`, and the types `TranslatorPluginOptions`,
   `TranslatorEntityOptions`, `TranslationProvider`, `TranslateRequest`,
   `TranslatorAccess`, `TranslatorAccessOperation`, `OnLiveWrite`, `EntityRef`,
   `StatusResponse` and `LocaleStatus`.
@@ -178,11 +188,12 @@ Two layers decide who can translate a document:
    endpoints); without update permission on any target `POST /translate` answers 403,
    since translating writes to the document there (and, without drafts, publishes it).
 
-The `translation-records` collection is hidden in the admin and **closed over REST and
-GraphQL**: `read`, `create`, `update` and `delete` are always denied. A record names a
-document and keeps its errors, so reading it goes through `GET /status`, which checks both
+The `translation-records` and `translation-sync` collections are hidden in the admin and
+**closed over REST and GraphQL**: `read`, `create`, `update` and `delete` are always
+denied. A record names a document and keeps its errors, and the revisions decide what a
+translation may overwrite, so reading them goes through `GET /status`, which checks both
 the plugin's `access` and the document's own. Only the plugin, through the Local API,
-reads and writes it.
+reads and writes them.
 
 The job **runs as the requester**: it stores who asked and the auth strategy that
 authenticated them (`req.user._strategy`, so rules that require a second factor or reject
@@ -200,15 +211,16 @@ exists") and nothing is sent to the provider. Field access is applied by Payload
 real data: a field the requester may not read in the source locale is never sent to the
 provider, and a field they may not update in the target locale (a row-level rule on
 `siblingData` or `blockData`, for instance) keeps its value and is listed as kept, without
-failing the run; its fingerprints stay as they were, so if it still holds the translator's
+failing the run; its revisions stay as they were, so if it still holds the translator's
 earlier output, the status reports it as stale and the next run tries again. Fields
 missing either permission at the schema level are not counted in status either, and their
-previous fingerprints are kept. `GET /status` reads each source locale as the requester,
-compares each target as stored, and checks read access per locale: a locale they cannot
-read is reported without comparison data (`stale: false`, `changed: 0`, `missing: 0`), and
-the document only answers 404 when none of its locales is readable. Everything the
-translator does to your documents as the requester (the access checks of `/translate`,
-`/status` and the job, its reads and its writes) carries its own request `context`
+revisions are left untouched. `GET /status` reads the open locale as the requester,
+compares every other locale as stored, and checks read access per locale: a locale they
+cannot read is reported without comparison data (`stale: false`, `changed: 0`,
+`missing: 0`, `newer: 0`), as is every locale when the open one is not readable, and the
+document only answers 404 when none of its locales is readable. Everything the translator
+does to your documents as the requester (the access checks of `/translate`, `/status` and
+the job, its reads and its writes) carries its own request `context`
 (`TRANSLATOR_WRITE_CONTEXT`). Use `isTranslatorWrite(context)` in your hooks to tell its
 writes apart, for example to skip revalidating the public site on a draft write, or to
 keep a sync from claiming a field the translator wrote. In a field's `access`, it lets the
@@ -263,9 +275,11 @@ one valid target remains.
 
 ### `GET /api/translator/status`
 
-`?collection=pages&id=6650f1c2…` or `?global=footer`. Answers 403 when the plugin's
-`access` denies it and 404 when the entity is not configured, does not exist or the user
-cannot read it. Otherwise 200 with:
+`?collection=pages&id=6650f1c2…` or `?global=footer`, plus an optional `&locale=es`: the
+locale open in the admin, which every row is measured against (the default locale when
+omitted). Answers 403 when the plugin's `access` denies it, 400 when `locale` is not one
+of the entity's locales, and 404 when the entity is not configured, does not exist or the
+user cannot read it. Otherwise 200 with:
 
 ```ts
 type StatusResponse = {
@@ -281,14 +295,25 @@ type LocaleStatus = {
   // `source`: no translation of its own, but other locales were translated from it
   state: 'none' | 'source' | 'queued' | 'running' | 'done' | 'failed'
   sourceLocale: string | null // locale it was last translated from
-  stale: boolean // `changed > 0 || missing > 0`, only measured for `done`
-  changed: number // fields changed in the source since the last translation
-  missing: number // fields with text in the source that are empty in this locale
+  // What translating from the open locale into this one would do:
+  stale: boolean // `changed > 0 || missing > 0`
+  changed: number // fields it would update: this locale is behind the open one
+  missing: number // fields with text in the open locale that are empty in this one
+  newer: number // fields it would keep: edited here, or more recent than the open locale
+  // Only in the open locale's own row (0 and null in the others):
+  behind: number // fields some other locale holds a more recent text of
+  newestLocale: string | null // the locale that is more recent on most of them
   error: string | null
   translatedAt: string | null // last time the job actually wrote something
-  kept: number // texts left untouched because they were edited by hand
+  kept: number // texts the last run left untouched because they were the locale's own
 }
 ```
+
+The counts come from the same decision the job takes, so they predict what a translation
+from the open locale would do. They are not measured (`stale: false` and zeros) for a
+locale that is queued, running or failed, nor for the open locale itself, which gets
+`behind` and `newestLocale` instead. `sourceLocale`, `translatedAt` and `kept` describe
+the last run, whatever the open locale.
 
 A `queued` or `running` record is reported as such while the document's lock is live (its
 heartbeat is under 15 minutes old) or the record itself was updated in the last 15
@@ -304,49 +329,67 @@ same schedule (see [Jobs](#jobs)), so the retry the drawer offers goes through.
 A "Translate" button is added to the document controls of every configured collection
 (`admin.components.edit.beforeDocumentControls`) and global
 (`admin.components.elements.beforeDocumentControls`). It opens a drawer titled "Translate
-from {open locale}" listing the other locales with their state (not translated, source
-language, up to date, out of date, queued, translating, draft ready / published, error),
-where each was translated from and when, the fields changed in its source and the fields
-empty in the target. Every locale that is not up to date starts ticked, except a source
-language (one other locales were translated from), which can still be ticked by hand. A
-notice in the controls bar reports the state of the open locale (translating, ready to
-reload, out of date, failed, unpublished draft). While a translation runs, the control
-polls `/status` every 2 seconds.
+from {open locale}" listing the other locales with their state against the open one (not
+translated, up to date, out of date, more recent, queued, translating, draft ready /
+published, error), the fields a translation would update, fill or keep, and where each was
+last translated from and when (or "original text" for a locale others were translated
+from). Every locale that is out of date starts ticked, the original one included: only the
+fields edited since reach it. When another locale holds more recent text than the open
+one, the drawer and the controls bar say how many fields and link to that locale, since
+that is the one to translate from. The bar also reports the state of the open locale
+(translating, ready to reload, failed, unpublished draft). While a translation runs, the
+control polls `/status` every 2 seconds.
 
 ### Translating from the open locale
 
-The locale open in the admin is the source and the others are the targets. The state of
-each locale is measured against the locale it was last translated _from_, not against the
-open one, and translating a locale from a different source changes its source. A record
-without `sourceLocale` is measured against the default locale.
+The locale open in the admin is the source and the others are the targets. No locale is
+special: the one the content was first written in is a target like any other, and it only
+receives the fields that changed elsewhere since. A field that is empty in the open locale
+is skipped; it is not translated from the default locale's text.
 
 ### No-overwrite rule and `overwriteEdited`
 
-The translator only writes a target field that is empty or still holds its own last
-output, whatever the target locale. Text written by anyone else (an editor's correction,
-an import) counts as edited by hand and is kept; the drawer reports how many texts were
-kept. The "Also overwrite texts edited by hand" option (`overwriteEdited: true`) is the
-only way to force it, and it only affects those kept fields: fields already up to date are
-not translated again.
+The translator only writes a target field that is empty or behind the source: one that
+still holds the text of an older revision. Text of the target's own is kept, and the
+drawer reports how many fields were kept. That is text written by anyone else (an editor's
+correction, an import, content older than the plugin), and also a revision more recent
+than the source's, which happens when you translate from a locale that has not received
+the latest change yet. The "Also overwrite texts edited by hand" option
+(`overwriteEdited: true`) is the only way to force it, and it only affects those kept
+fields: fields already in sync are not translated again.
 
 The target is read again right before writing. A field someone edits while the provider is
 still translating is kept too, even with `overwriteEdited`: that option covers the edits
-that existed when the translation was requested. Translating from a different source
-locale than last time re-translates every field that still holds the translator's output,
-even when the source text is identical.
+that existed when the translation was requested.
 
-### Fingerprints
+### Revisions
 
-The `translation-records` collection keeps, per entity and target locale, two fingerprints
-of every translated field: one of the source text it was translated from and one of the
-output as Payload saved it (after your `beforeChange` hooks). They decide what is up to
-date, what changed in the source and what was edited by hand. Each entry also names the
-locale its source fingerprint was taken from: a field left out of a run (one the requester
-may not touch, or whose write was refused) keeps the provenance of its earlier translation
-while the record itself names the locale of the last run, so a later run from any locale
-still knows what it is. Fingerprints follow array and block row ids, so reordering rows
-does not make a translation stale. A field emptied in the source keeps its fingerprints,
-so filling it again does not turn the old translation into "edited by hand".
+The `translation-sync` collection keeps, per entity, one entry per translatable field: its
+latest revision number and, for each locale, the fingerprint of the text that locale held
+when it was last in sync and the revision it was in sync at. A locale whose text still
+matches its fingerprint is at that revision; text that matches nothing is a pending edit,
+newer than every revision. Translating a field writes the source and the target at the
+same revision, a new one when the source had a pending edit. That is what lets the plugin
+tell that two locales hold equivalent text because one came from the other, and which
+locale holds the latest change of each field:
+
+- translate `en` into `es` and `fr`, edit the title in `es`, translate from `es`: only the
+  title is sent to the provider, for `fr` and for `en` alike, with no need to overwrite;
+- edit the title in `fr` as well before that, and it is kept in `fr` (two pending edits
+  are a conflict the plugin does not settle) unless you ask to overwrite;
+- open `en` meanwhile and the status says one field is more recent in `es`.
+
+The fingerprint of a target is taken from the text as Payload saved it (after your
+`beforeChange` hooks). Fingerprints follow array and block row ids, so reordering rows
+does not make a translation stale. A field emptied in the source keeps its entries, so
+filling it again does not turn the old translation into "edited by hand". Only the fields
+a run writes change, and in them only its two locales: fields the requester may not touch,
+or whose write was refused, keep what they had.
+
+Documents translated with 0.2.0 or earlier have no revisions stored. Theirs are worked out
+on the fly from the fingerprints the `translation-records` kept (`fields`, which nothing
+writes any more), and stored by the first job that writes to the document, so no data
+migration is needed.
 
 ### Drafts vs direct writes
 
@@ -355,7 +398,7 @@ The mode follows each entity's `versions.drafts`. With drafts the job writes wit
 drafts there is nowhere to leave a pending translation, so the job writes the document
 directly and it is live at once; `/status` reports it as `writesLive: true` and the drawer
 warns before translating. Everything else (re-reading the target right before writing,
-verifying after the write, fingerprints) works the same in both modes.
+verifying after the write, revisions) works the same in both modes.
 
 ### Jobs
 
@@ -367,7 +410,7 @@ The locales are translated in sequence inside that job, because each write saves
 document from the latest version. Non-recoverable errors (a provider error marked as not
 retryable, broken formatting, a missing document, a validation error) cancel the job; the
 rest are retried twice with exponential backoff (10 s base). A retry goes through every
-locale again, but the finished ones come out unchanged thanks to their fingerprints, so no
+locale again, but the finished ones come out unchanged thanks to their revisions, so no
 provider call or write is repeated.
 
 The lock is a row in `translation-locks` with a unique index per entity, so taking it is a
@@ -390,11 +433,11 @@ its records failed: they already belong to the newer request. Every record the r
 the job writes carries the lock token (`lockToken`), which is how a retry tells a `failed`
 record of its own earlier attempt (not tried again) from one an older job left behind.
 
-For each locale, the document write and the record that keeps its fingerprints are saved
-inside one database transaction, so the document never holds the translator's text without
-the fingerprints that say so (which would make the next run keep it as a hand edit). The
-re-read that verifies the write runs after the commit, outside the transaction: inside it,
-it would only ever see the write itself. This needs an adapter with transactions: see
+For each locale, the document write, its revisions and its record are saved inside one
+database transaction, so the document never holds the translator's text without the
+revisions that say so (which would make the next run keep it as a hand edit). The re-read
+that verifies the write runs after the commit, outside the transaction: inside it, it
+would only ever see the write itself. This needs an adapter with transactions: see
 [Known limitations](#known-limitations).
 
 ### Live writes and `onLiveWrite`
@@ -490,22 +533,22 @@ the task label is in English.
 - **A concurrent edit can overwrite a translation.** Payload does not merge locales
   atomically: an autosave in another locale that lands while the job writes can wipe what
   was translated. The job re-reads the target after its write is committed (outside the
-  transaction, where a save that waited on the row locks is visible), keeps the
-  fingerprints of the fields that survived, drops the rest and fails with a retryable
-  error; the retry translates the reverted fields again or, if an editor's text landed,
-  keeps it as a hand edit. A save that lands after that re-read is a plain later edit and
-  is not detected. Likewise, an editor who keeps the target locale open and saves without
+  transaction, where a save that waited on the row locks is visible), keeps the revisions
+  of the fields that survived, restores the rest and fails with a retryable error; the
+  retry translates the reverted fields again or, if an editor's text landed, keeps it as a
+  hand edit. A save that lands after that re-read is a plain later edit and is not
+  detected. Likewise, an editor who keeps the target locale open and saves without
   reloading overwrites the translation; the control asks them to reload.
 - **`localizeStatus` is not supported** by the "unpublished draft" notice, which relies on
   the document-level publish status and the latest published version.
-- **Atomic write + fingerprints needs transactions.** The document write and its record
-  are committed together only when the database adapter supports transactions: Postgres
-  does; MongoDB needs a replica set; `@payloadcms/db-sqlite` only runs them when its
-  `transactionOptions` is set (off by default, and libsql runs every transaction on its
-  own connection, so concurrent writes can fail with `SQLITE_BUSY`). Without transactions
-  Payload makes them no-ops: the write and the record are saved one after the other, and a
-  record save that fails right after the write leaves text the next run keeps as edited by
-  hand until `overwriteEdited` is used.
+- **Atomic write + revisions needs transactions.** The document write, its revisions and
+  its record are committed together only when the database adapter supports transactions:
+  Postgres does; MongoDB needs a replica set; `@payloadcms/db-sqlite` only runs them when
+  its `transactionOptions` is set (off by default, and libsql runs every transaction on
+  its own connection, so concurrent writes can fail with `SQLITE_BUSY`). Without
+  transactions Payload makes them no-ops: they are saved one after the other, and a save
+  of the revisions that fails right after the write leaves text the next run keeps as
+  edited by hand until `overwriteEdited` is used.
 - **On serverless, a job started by the request can be abandoned.** With
   `runOnRequest: true` (the default) the request starts the job without awaiting it; a
   function frozen or killed after the response leaves the job marked `processing`, which
@@ -523,10 +566,16 @@ the task label is in English.
   [Untrusted content](#untrusted-content).
 - **`onLiveWrite` may run more than once** for the same translation when two status polls
   overlap; see [Live writes and `onLiveWrite`](#live-writes-and-onlivewrite).
+- **A correction of the translation counts as a newer text.** The plugin cannot tell a
+  typo fixed in a translated locale from a change of content: both are pending edits. The
+  status then reports the other locales as out of date against that one, and the locale
+  the content was written in as behind it, until you translate from the corrected locale
+  or overwrite the correction.
 - **Fixed names.** The records collection is always `translation-records` (with its
-  `lockToken` field), the locks collection `translation-locks`, the endpoints
-  `/api/translator/translate` and `/api/translator/status`, and the task
-  `translateDocument`; they cannot be renamed, so they must not clash with yours.
+  `lockToken` field), the revisions collection `translation-sync`, the locks collection
+  `translation-locks`, the endpoints `/api/translator/translate` and
+  `/api/translator/status`, and the task `translateDocument`; they cannot be renamed, so
+  they must not clash with yours.
 
 ## Development
 

@@ -8,20 +8,23 @@ export const en: typeof es = {
     options: 'Options',
     overwriteEdited: 'Also overwrite texts edited by hand',
     overwriteEditedHint:
-      'Translates again from this language the texts someone corrected by hand or that came from an import; those corrections will be lost.',
+      'Also translate from this language the fields that have changes of their own in the selected languages (hand corrections, imports or more recent versions). Those changes will be lost.',
     submit: 'Translate',
     stateNone: 'Not translated',
-    stateSource: 'Source language',
     stateUpToDate: 'Up to date',
     stateStale: 'Out of date',
+    stateNewer: 'More recent',
     stateQueued: 'Queued',
     stateRunning: 'Translating…',
     stateDraftReady: 'Draft ready',
     statePublished: 'Published',
     stateFailed: 'Error',
     translatedFrom: 'translated from {{source}} {{when}}',
-    keptCount_one: '{{count}} text edited by hand kept',
-    keptCount_other: '{{count}} texts edited by hand kept',
+    originalText: 'original text',
+    newerCount_one:
+      '{{count}} field has changes of its own that {{source}} does not have: it will be kept',
+    newerCount_other:
+      '{{count}} fields have changes of their own that {{source}} does not have: they will be kept',
     changedCount_one: '{{count}} field changed in {{source}} since the last translation',
     changedCount_other:
       '{{count}} fields changed in {{source}} since the last translation',
@@ -35,8 +38,8 @@ export const en: typeof es = {
     inProgress: 'Translating…',
     done: 'Translation ready. Review the drafts before publishing.',
     doneLive: 'Translation ready and published.',
-    kept_one: '{{count}} text edited by hand was left untouched.',
-    kept_other: '{{count}} texts edited by hand were left untouched.',
+    kept_one: '{{count}} field with changes of its own was left untouched.',
+    kept_other: '{{count}} fields with changes of their own were left untouched.',
     failed: 'The translation failed: {{error}}',
     failedNoReason: 'The translation failed.',
     busy: 'A translation for this document is already in progress.',
@@ -49,9 +52,10 @@ export const en: typeof es = {
       'The translation status could not be checked. Press Retry to check it again.',
     statusUnavailableShort: 'Status unknown',
     review: 'Review',
-    staleNotice: 'The {{source}} text has changed since the last translation.',
-    missingNotice:
-      'Some fields are empty in this language. Translate again from {{source}} to fill them.',
+    behindNotice_one:
+      '{{count}} field is more recent in {{locale}}. To bring it to the other languages, translate from {{locale}}.',
+    behindNotice_other:
+      '{{count}} fields are more recent in {{locale}}. To bring them to the other languages, translate from {{locale}}.',
     goToSource: 'Go to {{source}}',
     finished: 'Translation finished.',
     translatingThisLocale:

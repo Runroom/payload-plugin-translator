@@ -4,6 +4,7 @@ import { Button } from '@payloadcms/ui'
 import type { ReactElement } from 'react'
 
 import type { LocaleStatus } from '../shared/api.js'
+import { isOutOfDate } from './LocaleStates.js'
 import { Spinner } from './Notice.js'
 import { useTranslator } from './TranslatorContext.js'
 import type { Translate } from './messages.js'
@@ -32,7 +33,7 @@ export const TranslateButton = ({
   onClick: () => void
 }): ReactElement => {
   const { t, language } = useTranslator()
-  const stale = locales.filter(item => item.state === 'done' && item.stale).length
+  const stale = locales.filter(isOutOfDate).length
   const failed = locales.filter(item => item.state === 'failed').length
   const attention = busy ? [] : attentionParts({ stale, failed, t })
   return (

@@ -79,26 +79,65 @@ describe('TranslateControl: the drawer', () => {
     )
   })
 
-  it('does not check the source language, but lets it be checked by hand', async () => {
+  it('checks a language others were translated from only when it is out of date', async () => {
     vi.stubGlobal(
       'fetch',
       vi
         .fn()
         .mockResolvedValue(
-          respond(status([row({ locale: 'ca', state: 'source' }), staleEn])),
+          respond(
+            status([
+              row({ locale: 'ca', state: 'source' }),
+              row({ locale: 'en', state: 'source', stale: true, changed: 1 }),
+            ]),
+          ),
         ),
     )
     render(<TranslateControl />)
 
     await openDrawer(/translator:translate/)
 
-    const source = within(drawer()).getByRole('checkbox', { name: 'Català' })
-    expect(checked(source)).toBe(false)
-    expect(checked(within(drawer()).getByRole('checkbox', { name: 'English' }))).toBe(
-      true,
+    expect(checked(within(drawer()).getByRole('checkbox', { name: 'Català' }))).toBe(
+      false,
     )
-    await userEvent.click(source)
-    expect(checked(source)).toBe(true)
+    const outdated = within(drawer()).getByRole('checkbox', { name: 'English' })
+    expect(checked(outdated)).toBe(true)
+    expect(outdated.closest('li')!.textContent).toContain(
+      'translator:changedCount{"count":1,"source":"Español"}',
+    )
+  })
+
+  it('says above the languages which one is more recent than the open one', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          respond(
+            status([
+              row({ locale: 'es', behind: 2, newestLocale: 'en' }),
+              row({ locale: 'ca' }),
+              row({ locale: 'en', state: 'done', newer: 2 }),
+            ]),
+          ),
+        ),
+    )
+    render(<TranslateControl />)
+
+    await openDrawer(/translator:translate/)
+
+    const notice = within(drawer()).getByText(
+      'translator:behindNotice{"count":2,"locale":"English"}',
+    )
+    const list = within(drawer()).getByRole('list')
+    expect(
+      notice.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      within(drawer())
+        .getByRole('link', { name: 'translator:goToSource{"source":"English"}' })
+        .getAttribute('href'),
+    ).toBe('?locale=en')
   })
 
   it('describes the state of each language in text', async () => {
@@ -112,7 +151,7 @@ describe('TranslateControl: the drawer', () => {
               locale: 'ca',
               state: 'done',
               translatedAt: '2026-10-05T10:00:00Z',
-              kept: 2,
+              newer: 2,
             }),
             staleEn,
           ]),
@@ -126,18 +165,20 @@ describe('TranslateControl: the drawer', () => {
     const catalan = within(drawer()).getByRole('checkbox', { name: 'Català' })
     expect(catalan.getAttribute('aria-describedby')).toBeTruthy()
     const catalanRow = catalan.closest('li')!
-    expect(catalanRow.textContent).toContain('translator:stateUpToDate')
+    expect(catalanRow.textContent).toContain('translator:stateNewer')
     expect(catalanRow.textContent).toContain(
       'translator:translatedFrom{"source":"Español","when":"hace 2 horas"}',
     )
-    expect(catalanRow.textContent).toContain('translator:keptCount{"count":2}')
+    expect(catalanRow.textContent).toContain(
+      'translator:newerCount{"count":2,"source":"Español"}',
+    )
     const description = catalan
       .getAttribute('aria-describedby')!
       .split(' ')
       .map(id => document.getElementById(id)?.textContent)
       .join(' ')
-    expect(description).toContain('translator:stateUpToDate')
-    expect(description).toContain('translator:keptCount{"count":2}')
+    expect(description).toContain('translator:stateNewer')
+    expect(description).toContain('translator:newerCount{"count":2,"source":"Español"}')
 
     const englishRow = within(drawer())
       .getByRole('checkbox', { name: 'English' })
@@ -146,7 +187,7 @@ describe('TranslateControl: the drawer', () => {
     expect(englishRow.textContent).toContain(
       'translator:changedCount{"count":3,"source":"Español"}',
     )
-    expect(englishRow.textContent).not.toContain('translator:keptCount')
+    expect(englishRow.textContent).not.toContain('translator:newerCount')
   })
 
   it('explains a stale row whose only problem is an emptied field', async () => {
@@ -200,7 +241,7 @@ describe('TranslateControl: the drawer', () => {
     ])
   })
 
-  it('labels the language others were translated from as their source, in a neutral tone', async () => {
+  it('shows the language others were translated from as up to date, holding the original text', async () => {
     vi.stubGlobal(
       'fetch',
       vi
@@ -214,8 +255,9 @@ describe('TranslateControl: the drawer', () => {
     await openDrawer(/translator:translate/)
 
     const pill = drawer().querySelector('.rr-translator__pill')!
-    expect(pill.textContent).toBe('translator:stateSource')
-    expect(pill.getAttribute('data-tone')).toBe('neutral')
+    expect(pill.textContent).toBe('translator:stateUpToDate')
+    expect(pill.getAttribute('data-tone')).toBe('success')
+    expect(pill.closest('li')!.textContent).toContain('translator:originalText')
   })
 
   it('formats the relative time in the admin language', async () => {
@@ -348,6 +390,7 @@ describe('TranslateControl: options', () => {
           t: ((key: string): string => key) as never,
           language: 'en',
           labelOf: code => code,
+          openLabel: '',
           sourceLabelOf: () => '',
           linkOf: () => null,
         }}

@@ -133,6 +133,7 @@ export const TranslateControl = (): ReactElement | null => {
   const { status, refresh, markQueued, seen, stalled, retry } = useTranslatorStatus({
     apiBase,
     target,
+    locale: locale.code,
   })
   const { batch, launch, reset } = useSummaryBatch(status)
   const request = useTranslateRequest({
@@ -146,9 +147,9 @@ export const TranslateControl = (): ReactElement | null => {
   })
 
   if (!status?.enabled) return null
-  // The open locale is the source and the others are the drawer's targets. Its own record
-  // (if it was translated from another locale) feeds the bar's notice. A locale the entity
-  // does not translate cannot be the source, since the server would answer 400.
+  // The open locale is the source and the others are the drawer's targets. Its own row
+  // feeds the bar's notice. A locale the entity does not translate cannot be the source,
+  // since the server would answer 400.
   const current = status.locales.find(item => item.locale === locale.code)
   if (!current) return null
 
@@ -158,7 +159,7 @@ export const TranslateControl = (): ReactElement | null => {
       code,
       language: i18n.language,
     })
-  // A record without `sourceLocale` is measured against the default locale.
+  // A record without `sourceLocale` was translated from the default locale.
   const sourceOf = (item: LocaleStatus): string =>
     item.sourceLocale ??
     (config.localization ? config.localization.defaultLocale : locale.code)
@@ -180,7 +181,14 @@ export const TranslateControl = (): ReactElement | null => {
 
   return (
     <TranslatorProvider
-      value={{ t: translate, language: i18n.language, labelOf, sourceLabelOf, linkOf }}
+      value={{
+        t: translate,
+        language: i18n.language,
+        labelOf,
+        openLabel: labelOf(locale.code),
+        sourceLabelOf,
+        linkOf,
+      }}
     >
       <div className="rr-translator">
         {stalled ? <StalledNotice onRetry={retry} /> : null}
@@ -192,8 +200,6 @@ export const TranslateControl = (): ReactElement | null => {
             item: current,
             documentInfo: { hasPublishedDoc, unpublishedVersionCount },
           })}
-          sourceLocale={sourceOf(current)}
-          sourceLabel={sourceLabelOf(current)}
           canReload={editDepth <= 1}
         />
         <TranslateButton
@@ -211,6 +217,7 @@ export const TranslateControl = (): ReactElement | null => {
             source: labelOf(locale.code),
           })}
           status={{ ...status, locales: others }}
+          current={current}
           translated={[...new Set([...request.translated, ...seen])]}
           busy={busy}
           notice={

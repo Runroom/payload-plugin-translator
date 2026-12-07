@@ -5,7 +5,8 @@ import type { MockInstance } from 'vitest'
 import { vi } from 'vitest'
 
 import config, { databaseFile } from '../../dev/payload.config.js'
-import { RECORDS_SLUG } from '../../src/index.js'
+import type { SyncState } from '../../src/core/sync.js'
+import { RECORDS_SLUG, SYNC_SLUG } from '../../src/index.js'
 import type { StatusResponse } from '../../src/index.js'
 import type { EntityRef } from '../../src/server/entity.js'
 import { LOCKS_SLUG } from '../../src/server/lock.js'
@@ -89,9 +90,10 @@ export const translate = (
 ): Promise<Reply> =>
   callEndpoint(harness, { method: 'post', path: '/translator/translate', user, body })
 
+// `locale` is the locale open in the admin; without it, the default one.
 export const status = (
   harness: Harness,
-  query: EntityQuery,
+  query: EntityQuery & { locale?: string },
 ): Promise<Reply<StatusResponse>> =>
   callEndpoint<StatusResponse>(harness, {
     method: 'get',
@@ -212,6 +214,18 @@ export const findRecord = async (
     },
   })
   return docs[0] as unknown as TranslationRecord | undefined
+}
+
+/** The revisions stored for a document; `undefined` before its first translation. */
+export const findSync = async (
+  { payload }: Harness,
+  docId: string,
+): Promise<SyncState | undefined> => {
+  const { docs } = await payload.find({
+    collection: SYNC_SLUG as never,
+    where: { docId: { equals: docId } },
+  })
+  return (docs[0] as unknown as { fields: SyncState } | undefined)?.fields
 }
 
 export const localeStatus = (

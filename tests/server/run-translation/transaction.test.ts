@@ -5,15 +5,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { fingerprint } from '../../../src/core/fingerprint.js'
 import { RECORDS_SLUG } from '../../../src/server/records.js'
 import { runTranslation } from '../../../src/server/runTranslation.js'
+import { SYNC_SLUG } from '../../../src/server/sync.js'
 import type { Docs } from './helpers.js'
 import {
   fields,
   heldLock,
   input,
-  LOCK_TOKEN,
   recordsFor,
   refreshOf,
   settings,
+  syncedAt,
+  syncStore,
   userOf,
   withLock,
 } from './helpers.js'
@@ -38,10 +40,21 @@ const transactionalPayload = ({
 }: {
   docs: Docs
   onCommit?: (state: Docs) => void
-}): { payload: Payload; records: ReturnType<typeof vi.fn>; log: string[] } => {
+}): {
+  payload: Payload
+  records: ReturnType<typeof vi.fn>
+  // Every save of the revisions, with its arguments.
+  syncs: ReturnType<typeof vi.fn>
+  log: string[]
+} => {
   const state: Docs = structuredClone(docs)
   let pending: Docs | null = null
   const log: string[] = []
+  const stored = syncStore()
+  const syncs = vi.fn(async (args: Call) => {
+    log.push(`sync${args.req?.transactionID ? ':tx' : ''}`)
+    stored.save(args.data!)
+  })
   const records = vi.fn(async (args: Call) => {
     log.push(`record:${(args.data as { status?: string }).status ?? 'fields'}`)
     return {}
@@ -76,10 +89,17 @@ const transactionalPayload = ({
       log.push(`read:${args.locale}${args.req?.transactionID ? ':tx' : ''}`)
       return structuredClone(viewOf(args)[args.locale])
     }),
-    find: vi.fn(withLock(async () => ({ docs: [] }))),
-    create: records,
+    find: vi.fn(
+      withLock(async (args: Call) =>
+        args.collection === SYNC_SLUG ? stored.find() : { docs: [] },
+      ),
+    ),
+    create: vi.fn(async (args: Call) =>
+      args.collection === SYNC_SLUG ? syncs(args) : records(args),
+    ),
     update: vi.fn(
       withLock(async (args: Call) => {
+        if (args.collection === SYNC_SLUG) return syncs(args)
         if (args.collection === RECORDS_SLUG) return records(args)
         const view = viewOf(args)
         view[args.locale] = { ...view[args.locale], ...args.data }
@@ -87,7 +107,7 @@ const transactionalPayload = ({
       }),
     ),
   } as unknown as Payload
-  return { payload, records, log }
+  return { payload, records, syncs, log }
 }
 
 const docs: Docs = {
@@ -96,8 +116,8 @@ const docs: Docs = {
 }
 
 describe('runTranslation on an adapter with transactions', () => {
-  it('retries with corrected fingerprints when a save lands right after the commit', async () => {
-    const { payload, records, log } = transactionalPayload({
+  it('retries with corrected revisions when a save lands right after the commit', async () => {
+    const { payload, records, syncs, log } = transactionalPayload({
       docs,
       // Another locale's save, written whole from the snapshot it read, reverts the title.
       onCommit: state => {
@@ -114,25 +134,23 @@ describe('runTranslation on an adapter with transactions', () => {
 
     expect(error).not.toBeInstanceOf(JobCancelledError)
     expect((error as Error).message).toContain('concurrent edit')
-    expect(log.slice(log.indexOf('commit'))).toEqual([
+    // The revisions commit with the write and its record, and are corrected outside it.
+    expect(log.slice(log.indexOf('sync:tx'))).toEqual([
+      'sync:tx',
+      'record:done',
       'commit',
       'read:ca',
-      'record:fields',
+      'sync',
       'record:queued',
     ])
-    // The field that survived keeps its fingerprints; the reverted one is dropped, so the
-    // retry translates it again instead of keeping its old text as a hand edit.
-    const corrected = records.mock.calls.find(
-      ([args]) => args.data.fields && args.data.status === undefined,
-    )![0]
+    // The field that survived keeps its revision; the reverted one loses it, so the retry
+    // translates it again instead of keeping its old text as a hand edit.
+    const corrected = syncs.mock.calls.at(-1)![0]
     expect(corrected.req).toBeUndefined()
-    expect(corrected.data).toMatchObject({
-      fields: {
-        subtitle: { source: fingerprint(['Sub']), output: fingerprint(['[ca] Sub']) },
-      },
-      lockToken: LOCK_TOKEN,
+    expect(corrected.data.fields).toEqual({
+      title: { rev: 1, locales: { es: { hash: fingerprint(['Curso']), rev: 1 } } },
+      subtitle: syncedAt(1, { es: 'Sub', ca: '[ca] Sub' }),
     })
-    expect(Object.keys(corrected.data.fields)).toEqual(['subtitle'])
     expect(recordsFor(records, 'ca').at(-1)).toMatchObject({
       status: 'queued',
       error: expect.stringContaining('it will be retried'),

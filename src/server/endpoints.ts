@@ -288,6 +288,29 @@ const translateEndpoint = (settings: TranslatorSettings): Endpoint => ({
   },
 })
 
+// An entity the plugin does not translate is answered as not found, whatever the locale.
+const isLocaleOf = (
+  settings: TranslatorSettings,
+  ref: EntityRef,
+  locale: string,
+): boolean => localesOf(settings, ref)?.locales.includes(locale) !== false
+
+const statusOf = async ({
+  req,
+  settings,
+  ref,
+}: {
+  req: PayloadRequest
+  settings: TranslatorSettings
+  ref: EntityRef
+}): Promise<Response> => {
+  const locale = req.searchParams.get('locale') ?? undefined
+  if (locale !== undefined && !isLocaleOf(settings, ref, locale))
+    return fail({ error: 'bad-request' }, 400)
+  const status = await buildStatus({ req, settings, ref, locale })
+  return status ? json(status, 200) : fail({ error: 'not-found' }, 404)
+}
+
 const statusEndpoint = (settings: TranslatorSettings): Endpoint => ({
   path: STATUS_PATH,
   method: 'get',
@@ -300,8 +323,7 @@ const statusEndpoint = (settings: TranslatorSettings): Endpoint => ({
     })
     if (!(await settings.access({ req, ref: ref ?? undefined, operation: 'status' })))
       return fail({ error: 'forbidden' }, 403)
-    const status = ref ? await buildStatus({ req, settings, ref }) : null
-    return status ? json(status, 200) : fail({ error: 'not-found' }, 404)
+    return ref ? statusOf({ req, settings, ref }) : fail({ error: 'not-found' }, 404)
   },
 })
 

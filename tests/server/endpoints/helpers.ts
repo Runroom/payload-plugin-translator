@@ -2,10 +2,12 @@ import type { PayloadRequest } from 'payload'
 import { ValidationError } from 'payload'
 import { vi } from 'vitest'
 
+import type { SyncState } from '../../../src/core/sync.js'
 import { fakeProvider } from '../../../src/exports/testing.js'
 import { translatorEndpoints } from '../../../src/server/endpoints.js'
 import { LOCKS_SLUG } from '../../../src/server/lock.js'
 import type { TranslatorSettings } from '../../../src/server/settings.js'
+import { SYNC_SLUG } from '../../../src/server/sync.js'
 
 export const settings = (
   overrides: Partial<TranslatorSettings> = {},
@@ -32,6 +34,7 @@ export const request = ({
   body,
   user = requester,
   records = [],
+  sync,
   query = '',
   doc = { id: 'e1', title: 'Curso' },
   docsByLocale = {},
@@ -57,6 +60,8 @@ export const request = ({
   body?: unknown
   user?: { id: string; collection: string; _strategy?: string } | null
   records?: Record<string, unknown>[]
+  // The revisions stored for the entity; without them they are derived from `records`.
+  sync?: SyncState
   query?: string
   doc?: Record<string, unknown> | null
   docsByLocale?: Record<string, Record<string, unknown>>
@@ -112,9 +117,12 @@ export const request = ({
     return (locale && docsByLocale[locale]) || doc
   })
   const findGlobal = vi.fn(async () => ({ tagline: 'Lema' }))
-  const find = vi.fn(async ({ collection }: { collection: string }) =>
-    collection === LOCKS_SLUG ? { docs: held ? [held] : [] } : { docs: records },
-  )
+  const find = vi.fn(async ({ collection }: { collection: string }) => {
+    if (collection === LOCKS_SLUG) return { docs: held ? [held] : [] }
+    if (collection === SYNC_SLUG)
+      return { docs: sync ? [{ id: 's1', fields: sync }] : [] }
+    return { docs: records }
+  })
   const logError = vi.fn()
   const logWarn = vi.fn()
   const update = vi.fn()

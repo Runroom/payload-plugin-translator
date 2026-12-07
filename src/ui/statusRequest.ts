@@ -21,5 +21,7 @@ export const requestStatus = async (
   return (await response.json()) as StatusResponse
 }
 
+// Besides a refusal, a 400: the open locale is not one the entity translates, and asking
+// again would not change that.
 export const deniesAccess = (error: unknown): boolean =>
-  error instanceof StatusError && (error.status === 403 || error.status === 404)
+  error instanceof StatusError && [400, 403, 404].includes(error.status)

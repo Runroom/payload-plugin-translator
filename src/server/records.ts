@@ -1,6 +1,6 @@
 import type { CollectionConfig, Payload } from 'payload'
 
-import type { FieldHashes } from '../core/plan.js'
+import type { LegacyFieldHashes } from '../core/sync.js'
 import type { EntityRef } from './entity.js'
 import { transactionOption } from './entity.js'
 import type { TransactionID } from './transaction.js'
@@ -16,9 +16,11 @@ export type RecordKey = EntityRef & { targetLocale: string }
 export type TranslationRecord = {
   id: string
   status: 'queued' | 'running' | 'done' | 'failed'
-  // Locale it was last translated from; the `fields` fingerprints are of its text.
+  // Locale it was last translated from.
   sourceLocale?: string | null
-  fields: FieldHashes | null
+  // Fingerprints from before the revisions lived in `translation-sync`. Nothing writes
+  // them any more; they are read to work out the revisions of an entity that has none.
+  fields: LegacyFieldHashes | null
   kept: string[] | null
   error: string | null
   translatedAt: string | null
@@ -119,12 +121,14 @@ export const findRecord = async (
 export const findRecords = async (
   payload: Payload,
   ref: EntityRef,
+  transactionID?: TransactionID,
 ): Promise<(TranslationRecord & { targetLocale: string })[]> => {
   const { docs } = await payload.find({
     collection: RECORDS_SLUG as never,
     where: { and: whereEntity(ref) } as never,
     pagination: false,
     depth: 0,
+    ...transactionOption(transactionID),
   })
   return docs as unknown as (TranslationRecord & { targetLocale: string })[]
 }

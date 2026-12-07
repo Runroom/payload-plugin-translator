@@ -15,14 +15,11 @@ import { isInFlight } from './useTranslatorStatus.js'
 // (and, for a translation in progress, to the drawer).
 //
 // It follows the state of the open locale, not of the batch, so "ready" shows as soon as
-// this locale finishes even if another one is still in progress. `sourceLocale` is the
-// locale this one was translated from, which staleness is measured against.
+// this locale finishes even if another one is still in progress.
 type Props = {
   item: LocaleStatus
   seen: string[]
   unpublishedDraft: boolean
-  sourceLocale: string
-  sourceLabel: string
   // `false` in a nested drawer, where reloading the page would reload the parent document.
   canReload: boolean
 }
@@ -57,38 +54,41 @@ const ReadyNotice = ({ canReload }: Pick<Props, 'canReload'>): ReactElement => {
   )
 }
 
-const StaleNotice = ({
-  item,
-  sourceLocale,
-  sourceLabel,
-}: Pick<Props, 'item' | 'sourceLocale' | 'sourceLabel'>): ReactElement => {
-  const { t, linkOf } = useTranslator()
-  const link = linkOf(sourceLocale)
+/** The link to the same document in another locale, named after it. */
+export const SourceLink = ({ locale }: { locale: string }): ReactElement | null => {
+  const { t, linkOf, labelOf } = useTranslator()
+  const link = linkOf(locale)
+  if (!link) return null
+  return (
+    <a
+      className="rr-translator__notice-link"
+      href={link.href}
+      {...(link.newTab ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+    >
+      {t('translator:goToSource', { source: labelOf(locale) })}
+      {link.newTab ? (
+        <span className="rr-translator__sr-only"> {t('translator:opensInNewTab')}</span>
+      ) : null}
+    </a>
+  )
+}
+
+// Translating from the open locale would not carry what is newer elsewhere, so the notice
+// points at the locale to translate from instead.
+const BehindNotice = ({
+  count,
+  locale,
+}: {
+  count: number
+  locale: string
+}): ReactElement => {
+  const { t, labelOf } = useTranslator()
   return (
     <Notice
       tone="warning"
       icon="warning"
-      srText={t(
-        item.changed > 0 ? 'translator:staleNotice' : 'translator:missingNotice',
-        { source: sourceLabel },
-      )}
-      action={
-        link ? (
-          <a
-            className="rr-translator__notice-link"
-            href={link.href}
-            {...(link.newTab ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
-          >
-            {t('translator:goToSource', { source: sourceLabel })}
-            {link.newTab ? (
-              <span className="rr-translator__sr-only">
-                {' '}
-                {t('translator:opensInNewTab')}
-              </span>
-            ) : null}
-          </a>
-        ) : null
-      }
+      srText={t('translator:behindNotice', { count, locale: labelOf(locale) })}
+      action={<SourceLink locale={locale} />}
     >
       {t('translator:staleShort')}
     </Notice>
@@ -101,12 +101,9 @@ export const TargetNotice = ({
   item,
   seen,
   unpublishedDraft,
-  sourceLocale,
-  sourceLabel,
   canReload,
 }: Props): ReactElement | null => {
   const { t } = useTranslator()
-  if (item.state === 'none' || item.state === 'source') return null
   if (isInFlight(item)) {
     return (
       <Notice tone="info" icon="progress" srText={t('translator:translatingThisLocale')}>
@@ -123,11 +120,8 @@ export const TargetNotice = ({
     )
   }
   if (seen.includes(item.locale)) return <ReadyNotice canReload={canReload} />
-  if (item.stale) {
-    return (
-      <StaleNotice item={item} sourceLocale={sourceLocale} sourceLabel={sourceLabel} />
-    )
-  }
+  if (item.behind > 0 && item.newestLocale)
+    return <BehindNotice count={item.behind} locale={item.newestLocale} />
   if (!unpublishedDraft) return null
   return (
     <Notice tone="info" icon="info" srText={t('translator:unpublishedThisLocale')}>

@@ -2,24 +2,21 @@ import type { Payload, SanitizedFieldsPermissions } from 'payload'
 
 import { buildUpdateData } from '../core/apply.js'
 import { fingerprintOf } from '../core/fingerprint.js'
-import type { FieldHashes, TranslationPlan } from '../core/plan.js'
+import type { TranslationPlan } from '../core/plan.js'
 import { planTranslation } from '../core/plan.js'
+import type { SyncState, SyncWrite } from '../core/sync.js'
+import { recordWrites, restoreLocale } from '../core/sync.js'
 import { translateUnits } from '../core/translateUnits.js'
 import { translatedValue, unitIdsOf } from '../core/units.js'
 import type { TranslationProvider } from '../provider/types.js'
 import type { Entity, EntityRef } from './entity.js'
 import { ConcurrentEditError, LockLostError } from './errors.js'
 import type { PathWrite } from './localeHashes.js'
-import {
-  dropEdited,
-  hashesOf,
-  keepHiddenHashes,
-  translatablesOf,
-} from './localeHashes.js'
+import { dropEdited, syncWritesOf, translatablesOf } from './localeHashes.js'
 import { refreshLock } from './lock.js'
-import type { RecordKey } from './records.js'
 import { recordKeyOf, saveRecord } from './records.js'
 import type { TranslatorSettings } from './settings.js'
+import { loadSync, updateSync } from './sync.js'
 import type { TransactionID } from './transaction.js'
 import { inTransaction } from './transaction.js'
 
@@ -121,15 +118,15 @@ const translatePlan = async ({
 // itself, while the overlapping save waits on the row locks and lands after the commit.
 const verifyWrite = async ({
   run,
-  hashes,
+  writes,
   previous,
 }: {
   run: LocaleRun
-  hashes: FieldHashes
-  previous: FieldHashes
+  writes: SyncWrite[]
+  previous: SyncState
 }): Promise<void> => {
-  if (Object.keys(hashes).length === 0) return
-  const { payload, input, entity, targetLocale } = run
+  if (writes.length === 0) return
+  const { entity, targetLocale } = run
   const saved = await entity.read({
     locale: targetLocale,
     withFallback: false,
@@ -138,40 +135,41 @@ const verifyWrite = async ({
   const values = translatablesOf(run, saved)
   // A field only counts as verified if it holds our output. An empty field, or one with
   // other text, was overwritten between the write and this read.
-  const verified = Object.entries(hashes).filter(([path, { output }]) => {
-    const value = values.find(item => item.path === path)
-    return output !== null && (value ? fingerprintOf(value) : null) === output
-  })
-  if (verified.length === Object.keys(hashes).length) return
-  // Save the fingerprints of the fields that were written. Otherwise, on the retry, they
-  // would match none of our fingerprints and count as edited by hand.
+  const reverted = writes
+    .filter(({ path, targetHash }) => {
+      const value = values.find(item => item.path === path)
+      return targetHash === null || (value ? fingerprintOf(value) : null) !== targetHash
+    })
+    .map(({ path }) => path)
+  if (reverted.length === 0) return
   await assertLock(run)
-  await saveVerified({
-    payload,
-    key: recordKeyOf(input, targetLocale),
-    fields: { ...previous, ...Object.fromEntries(verified) },
-    stamp: recordStamp(input),
-  })
+  await forgetReverted({ run, paths: reverted, previous })
   throw new ConcurrentEditError(
     `A concurrent edit overwrote the ${targetLocale} translation`,
   )
 }
 
-const saveVerified = async ({
-  payload,
-  key,
-  fields,
-  stamp,
+// The target's revisions already say it holds our output. A reverted field gets back the
+// entry it had before the write; otherwise, on the retry, the text the overlapping save
+// put there would match no entry and count as edited by hand. The fields that survived
+// keep theirs, so the retry leaves them alone.
+const forgetReverted = async ({
+  run,
+  paths,
+  previous,
 }: {
-  payload: Payload
-  key: RecordKey
-  fields: FieldHashes
-  stamp: { lockToken: string }
+  run: LocaleRun
+  paths: string[]
+  previous: SyncState
 }): Promise<void> => {
+  const { payload, input, targetLocale } = run
   try {
-    await saveRecord(payload, { key, data: { fields, ...stamp } })
+    await updateSync(payload, {
+      ref: input,
+      change: state => restoreLocale(state, { paths, locale: targetLocale, previous }),
+    })
   } catch (err) {
-    payload.logger.error({ err, msg: 'Could not save the verified fingerprints' })
+    payload.logger.error({ err, msg: 'Could not correct the translation revisions' })
   }
 }
 
@@ -207,12 +205,7 @@ const writeTranslation = async ({
   const before = new Map(
     translatablesOf(run, targetDoc).map(value => [value.path, fingerprintOf(value)]),
   )
-  const left = dropEdited({
-    plan,
-    writes,
-    current: before,
-    sourceLocale: run.sourceLocale,
-  })
+  const left = dropEdited({ plan, writes, current: before })
   if (left.length === 0) return { writes: left, written: null, before }
   await entity.write({
     locale: targetLocale,
@@ -230,11 +223,7 @@ const writeTranslation = async ({
   return { writes: left, written, before }
 }
 
-export type Outcome = { hashes: FieldHashes; kept: string[]; translated: boolean }
-
-// What the record keeps from the last run: its fingerprints and the locale they were
-// translated from.
-export type Previous = { fields: FieldHashes; sourceLocale: string }
+export type Outcome = { kept: string[]; translated: boolean }
 
 /** Saves the locale's `done` record, inside the write's transaction when there is one. */
 export type SaveOutcome = (
@@ -243,104 +232,97 @@ export type SaveOutcome = (
 ) => Promise<void>
 
 const unchanged = (plan: TranslationPlan): Outcome => ({
-  hashes: plan.hashes,
   kept: plan.kept,
   translated: false,
 })
 
-type Committed = { outcome: Outcome; hashes: FieldHashes; verified: boolean }
+type Committed = { outcome: Outcome; synced: SyncWrite[]; verified: boolean }
 
-// The write and the record that keeps its fingerprints commit together: a record save
-// that fails must not leave our text in the document without the fingerprints that say it
-// is ours, or the retry would keep it as a hand edit. Without a transaction there is
-// nothing to wait for, so the write is verified before the record says `done`; with one,
-// the verification comes after the commit (see `verifyWrite`).
+// The write, the revisions that say the text is ours and the record commit together: a
+// save that fails must not leave our text in the document without its revisions, or the
+// retry would keep it as a hand edit. Without a transaction there is nothing to wait for,
+// so the write is verified before the record says `done`; with one, the verification
+// comes after the commit (see `verifyWrite`).
 const writeAndRecord = async ({
   run,
   plan,
   translated,
-  previous,
+  sync,
   save,
   transactionID,
 }: {
   run: LocaleRun
   plan: TranslationPlan
   translated: PathWrite[]
-  previous: Previous
+  sync: SyncState
   save: SaveOutcome
   transactionID: TransactionID | undefined
 }): Promise<Committed> => {
+  const { payload, input, sourceLocale, targetLocale } = run
   const { writes, written, before } = await writeTranslation({
     run,
     plan,
     writes: translated,
     transactionID,
   })
-  if (written === null) {
+  const synced = written ? syncWritesOf({ plan, writes, written, before, run }) : []
+  if (synced.length === 0) {
     const outcome = unchanged(plan)
     await save(outcome, transactionID)
-    return { outcome, hashes: {}, verified: true }
+    return { outcome, synced, verified: true }
   }
-  const hashes = hashesOf({
-    plan,
-    writes,
-    written,
-    before,
-    previous: previous.fields,
-    run,
+  await updateSync(payload, {
+    ref: input,
+    change: state => recordWrites(state, { writes: synced, sourceLocale, targetLocale }),
+    transactionID,
   })
   const verified = transactionID === undefined
-  if (verified) await verifyWrite({ run, hashes, previous: previous.fields })
-  const outcome = {
-    hashes: { ...plan.hashes, ...hashes },
-    kept: plan.kept,
-    translated: Object.keys(hashes).length > 0,
-  }
+  if (verified) await verifyWrite({ run, writes: synced, previous: sync })
+  const outcome = { kept: plan.kept, translated: true }
   await save(outcome, transactionID)
-  return { outcome, hashes, verified }
+  return { outcome, synced, verified }
 }
 
 const commitTranslation = async ({
   run,
   plan,
   translated,
-  previous,
+  sync,
   save,
 }: {
   run: LocaleRun
   plan: TranslationPlan
   translated: PathWrite[]
-  previous: Previous
+  sync: SyncState
   save: SaveOutcome
 }): Promise<Outcome> => {
-  const { outcome, hashes, verified } = await inTransaction(run.payload, transactionID =>
-    writeAndRecord({ run, plan, translated, previous, save, transactionID }),
+  const { outcome, synced, verified } = await inTransaction(run.payload, transactionID =>
+    writeAndRecord({ run, plan, translated, sync, save, transactionID }),
   )
-  // A `done` record is already committed; if the verification finds a field reverted, the
-  // record is corrected to the fields that survived and the locale is retried.
-  if (!verified) await verifyWrite({ run, hashes, previous: previous.fields })
+  // A `done` record is already committed; if the verification finds a field reverted, its
+  // revisions are corrected and the locale is retried.
+  if (!verified) await verifyWrite({ run, writes: synced, previous: sync })
   return outcome
 }
 
-export const execute = async (
-  run: LocaleRun,
-  previous: Previous,
-  save: SaveOutcome,
-): Promise<Outcome> => {
-  const { entity, input, sourceLocale, targetLocale } = run
-  const [sourceDoc, targetDoc] = await Promise.all([
-    entity.read({ locale: sourceLocale, withFallback: true }),
+// The source is read without fallback: a field empty in the source locale has nothing of
+// its own to translate, and the default locale's text standing in for it would be recorded
+// as the source's, at a revision newer than the text it was copied from.
+export const execute = async (run: LocaleRun, save: SaveOutcome): Promise<Outcome> => {
+  const { payload, entity, input, sourceLocale, targetLocale } = run
+  const [sourceDoc, targetDoc, sync] = await Promise.all([
+    entity.read({ locale: sourceLocale, withFallback: false }),
     entity.read({ locale: targetLocale, withFallback: false, asStored: true }),
+    loadSync(payload, input),
   ])
   const plan = planTranslation({
     source: translatablesOf(run, sourceDoc),
     target: translatablesOf(run, targetDoc),
-    previous: previous.fields,
+    sync,
     overwriteEdited: input.overwriteEdited,
     sourceLocale,
-    previousSourceLocale: previous.sourceLocale,
+    targetLocale,
   })
-  keepHiddenHashes({ run, sourceDoc, plan, previous: previous.fields })
   if (plan.translate.length === 0) {
     const outcome = unchanged(plan)
     await assertLock(run)
@@ -351,5 +333,5 @@ export const execute = async (
   const translated = await translatePlan({ plan, run })
   // The provider calls took a while: make sure the lock is still ours before writing.
   await assertLock(run)
-  return commitTranslation({ run, plan, translated, previous, save })
+  return commitTranslation({ run, plan, translated, sync, save })
 }

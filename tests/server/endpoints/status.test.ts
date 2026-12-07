@@ -33,6 +33,21 @@ afterEach(() => {
   vi.mocked(docAccessOperation).mockReset()
 })
 
+const hashOf = (value: string): string =>
+  fingerprintOf({ path: 'title', segments: [{ key: 'title' }], kind: 'text', value })!
+
+// The record of a locale translated before the revisions existed.
+const legacy = (
+  targetLocale: string,
+  title: { source: string; output: string },
+  sourceLocale?: string,
+): Record<string, unknown> => ({
+  ...recent(targetLocale, 'done'),
+  ...(sourceLocale ? { sourceLocale } : {}),
+  fields: { title },
+  translatedAt: '2026-10-05T10:00:00.000Z',
+})
+
 describe('GET /translator/status', () => {
   it('does not report fields the requester cannot update in the target as stale', async () => {
     permissionsByLocale({ ca: { ...open, fields: { title: { read: true } } } })
@@ -47,7 +62,12 @@ describe('GET /translator/status', () => {
     const response = await endpoint(settings(), '/translator/status')(req)
     const body = await response.json()
 
-    expect(body.locales[1]).toMatchObject({ stale: false, changed: 0, missing: 0 })
+    expect(body.locales[1]).toMatchObject({
+      stale: false,
+      changed: 0,
+      missing: 0,
+      newer: 0,
+    })
   })
 
   // The target only feeds counts, so it is read as stored: a field the requester may
@@ -80,10 +100,13 @@ describe('GET /translator/status', () => {
     const { req, findByID } = request({
       query: 'collection=events&id=e1',
       records: [
-        { ...recent('ca', 'done'), fields: { title: { source: 'old', output: 'old' } } },
-        { ...recent('en', 'done'), fields: { title: { source: 'old', output: 'old' } } },
+        legacy('ca', { source: 'old', output: hashOf('Curs') }),
+        legacy('en', { source: 'old', output: hashOf('Course') }),
       ],
-      docsByLocale: { ca: { id: 'e1', title: null }, en: { id: 'e1', title: null } },
+      docsByLocale: {
+        ca: { id: 'e1', title: 'Curs' },
+        en: { id: 'e1', title: 'Course' },
+      },
     })
 
     const response = await endpoint(settings(), '/translator/status')(req)
@@ -104,22 +127,30 @@ describe('GET /translator/status', () => {
   it('serves the status when only the default locale is unreadable', async () => {
     permissionsByLocale({ es: { ...open, read: false } })
     const { req } = request({
-      query: 'collection=events&id=e1',
-      records: [
-        {
-          ...recent('ca', 'done'),
-          sourceLocale: 'en',
-          fields: { title: { source: 'old', output: 'old' } },
-        },
-      ],
-      docsByLocale: { ca: { id: 'e1', title: null }, en: { id: 'e1', title: 'Course' } },
+      query: 'collection=events&id=e1&locale=en',
+      records: [legacy('ca', { source: 'old', output: hashOf('Curs') }, 'en')],
+      docsByLocale: {
+        ca: { id: 'e1', title: 'Curs' },
+        en: { id: 'e1', title: 'Course' },
+      },
     })
 
     const response = await endpoint(settings(), '/translator/status')(req)
     const body = await response.json()
 
     expect(response.status).toBe(200)
+    expect(body.locales[0]).toMatchObject({ locale: 'es', stale: false, changed: 0 })
     expect(body.locales[1]).toMatchObject({ locale: 'ca', stale: true, changed: 1 })
+  })
+
+  it('answers 400 for a locale the entity does not translate', async () => {
+    const { req, findByID } = request({ query: 'collection=events&id=e1&locale=fr' })
+
+    const response = await endpoint(settings(), '/translator/status')(req)
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'bad-request' })
+    expect(findByID).not.toHaveBeenCalled()
   })
 
   it('rejects users the access function denies', async () => {
@@ -166,13 +197,14 @@ describe('GET /translator/status', () => {
           targetLocale: 'ca',
           sourceLocale: 'es',
           status: 'done',
-          fields: { title: { source: 'old-hash', output: 'x' } },
+          fields: { title: { source: 'old-hash', output: hashOf('Curs') } },
           kept: ['shortDescription'],
           translatedAt: '2026-10-05T10:00:00.000Z',
           updatedAt: '2026-10-05T10:00:00.000Z',
           error: null,
         },
       ],
+      docsByLocale: { ca: { id: 'e1', title: 'Curs' }, en: { id: 'e1', title: null } },
     })
 
     const response = await endpoint(settings(), '/translator/status')(req)
@@ -190,6 +222,9 @@ describe('GET /translator/status', () => {
           stale: false,
           changed: 0,
           missing: 0,
+          newer: 0,
+          behind: 0,
+          newestLocale: null,
           error: null,
           translatedAt: null,
           kept: 0,
@@ -201,6 +236,9 @@ describe('GET /translator/status', () => {
           stale: true,
           changed: 1,
           missing: 0,
+          newer: 0,
+          behind: 0,
+          newestLocale: null,
           error: null,
           translatedAt: '2026-10-05T10:00:00.000Z',
           kept: 1,
@@ -209,9 +247,12 @@ describe('GET /translator/status', () => {
           locale: 'en',
           state: 'none',
           sourceLocale: null,
-          stale: false,
+          stale: true,
           changed: 0,
-          missing: 0,
+          missing: 1,
+          newer: 0,
+          behind: 0,
+          newestLocale: null,
           error: null,
           translatedAt: null,
           kept: 0,
@@ -303,55 +344,86 @@ describe('GET /translator/status', () => {
     )
   })
 
-  it('measures each locale against the one it was translated from', async () => {
-    const hashOf = (value: string): string =>
-      fingerprintOf({ path: 'title', segments: [{ key: 'title' }], kind: 'text', value })!
-    const fromCatalan = (title: string): Record<string, unknown> => ({
-      id: 'r-en',
-      targetLocale: 'en',
-      sourceLocale: 'ca',
-      status: 'done',
-      fields: { title: { source: hashOf(title), output: hashOf('[en] Curs') } },
-      translatedAt: '2026-10-05T10:00:00.000Z',
-      updatedAt: '2026-10-05T10:00:00.000Z',
-      error: null,
-    })
-    const docs = {
+  describe('measured against the open locale', () => {
+    const docsByLocale = {
       es: { id: 'e1', title: 'Curso cambiado' },
       ca: { id: 'e1', title: 'Curs' },
       en: { id: 'e1', title: '[en] Curs' },
     }
+    // `en` was translated from `ca`; nobody translated `es`, whose text is its own.
+    const sync = {
+      title: {
+        rev: 1,
+        locales: {
+          ca: { hash: hashOf('Curs'), rev: 1 },
+          en: { hash: hashOf('[en] Curs'), rev: 1 },
+        },
+      },
+    }
+    const statusFrom = async (
+      locale: string,
+    ): Promise<{ body: { locales: object[] }; findByID: ReturnType<typeof vi.fn> }> => {
+      const { req, findByID } = request({
+        query: `collection=events&id=e1&locale=${locale}`,
+        docsByLocale,
+        sync,
+      })
+      const response = await endpoint(settings(), '/translator/status')(req)
+      return { body: await response.json(), findByID }
+    }
 
-    const upToDate = request({
-      query: 'collection=events&id=e1',
-      records: [fromCatalan('Curs')],
-      docsByLocale: docs,
-    })
-    const unchanged = await (
-      await endpoint(settings(), '/translator/status')(upToDate.req)
-    ).json()
-    expect(unchanged.locales[2]).toMatchObject({
-      locale: 'en',
-      sourceLocale: 'ca',
-      stale: false,
-      changed: 0,
-    })
-    // The source is read with fallback, as the job does when translating.
-    expect(
-      upToDate.findByID.mock.calls.some(
-        ([args]) => args.locale === 'ca' && args.fallbackLocale !== false,
-      ),
-    ).toBe(true)
+    it('finds nothing to do between two locales in sync, and keeps the text of a third', async () => {
+      const { body, findByID } = await statusFrom('ca')
 
-    const outdated = request({
-      query: 'collection=events&id=e1',
-      records: [fromCatalan('Curs antic')],
-      docsByLocale: docs,
+      expect(body.locales).toMatchObject([
+        { locale: 'es', stale: false, changed: 0, missing: 0, newer: 1 },
+        { locale: 'ca', stale: false, behind: 1, newestLocale: 'es' },
+        { locale: 'en', stale: false, changed: 0, missing: 0, newer: 0 },
+      ])
+      // The open locale is read as the job reads its source: as the requester and
+      // without fallback.
+      expect(findByID).toHaveBeenCalledWith(
+        expect.objectContaining({ locale: 'ca', fallbackLocale: false, user: requester }),
+      )
     })
-    const changed = await (
-      await endpoint(settings(), '/translator/status')(outdated.req)
-    ).json()
-    expect(changed.locales[2]).toMatchObject({ locale: 'en', stale: true, changed: 1 })
+
+    it('reports as changed what a translation from the open locale would update', async () => {
+      const { body } = await statusFrom('es')
+
+      expect(body.locales).toMatchObject([
+        { locale: 'es', stale: false, changed: 0, behind: 0, newestLocale: null },
+        { locale: 'ca', stale: true, changed: 1, newer: 0, behind: 0 },
+        { locale: 'en', stale: true, changed: 1, newer: 0, behind: 0 },
+      ])
+    })
+
+    it('tells the open locale which one holds the newer text', async () => {
+      const { body } = await statusFrom('en')
+
+      expect(body.locales).toMatchObject([
+        { locale: 'es', newer: 1 },
+        { locale: 'ca', stale: false, newer: 0 },
+        { locale: 'en', behind: 1, newestLocale: 'es' },
+      ])
+    })
+
+    it('works the revisions out of the old records when none are stored', async () => {
+      const { req } = request({
+        query: 'collection=events&id=e1&locale=ca',
+        docsByLocale,
+        records: [
+          legacy(
+            'en',
+            { source: hashOf('Curs antic'), output: hashOf('[en] Curs') },
+            'ca',
+          ),
+        ],
+      })
+
+      const body = await (await endpoint(settings(), '/translator/status')(req)).json()
+
+      expect(body.locales[2]).toMatchObject({ locale: 'en', stale: true, changed: 1 })
+    })
   })
 
   it('reports a collection without drafts as written live', async () => {
@@ -365,7 +437,7 @@ describe('GET /translator/status', () => {
     expect(await response.json()).toMatchObject({ writesLive: true })
   })
 
-  it('counts changed fields only for finished translations', async () => {
+  it('measures nothing for a locale whose translation failed', async () => {
     const { req } = request({
       query: 'collection=events&id=e1',
       records: [
@@ -383,9 +455,15 @@ describe('GET /translator/status', () => {
     })
 
     const response = await endpoint(settings(), '/translator/status')(req)
-    const body = (await response.json()) as { locales: { changed: number }[] }
+    const body = await response.json()
 
-    expect(body.locales.map(item => item.changed)).toEqual([0, 0, 0])
+    expect(body.locales[1]).toMatchObject({
+      state: 'failed',
+      stale: false,
+      changed: 0,
+      missing: 0,
+      newer: 0,
+    })
   })
 })
 
